@@ -9,6 +9,7 @@ async function replaceScheduleIntervalWithCron(db) {
         schedule_type TEXT NOT NULL CHECK(schedule_type IN ('once', 'cron')),
         cron_expression TEXT,
         schedule_timezone TEXT NOT NULL CHECK(length(trim(schedule_timezone)) > 0),
+        retry_attempt_count INTEGER NOT NULL DEFAULT 0 CHECK(retry_attempt_count >= 0),
         worker_lock_until TEXT,
         last_run_at TEXT,
         last_run_exit_code INTEGER,
