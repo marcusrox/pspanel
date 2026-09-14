@@ -113,7 +113,8 @@ function getDefaultRecurrenceForm() {
         days: ['0', '1', '2', '3', '4', '5', '6'],
         cadence: CADENCES.FIXED_TIME,
         time: '08:00',
-        interval: '1'
+        interval: '1',
+        dayOfMonth: '1'
     };
 }
 
@@ -124,10 +125,11 @@ function buildRecurrenceForm(schedule) {
 
     const parsed = parseCronExpression(schedule.cron_expression);
     return {
-        days: parsed.days.map(String),
+        days: parsed.days ? parsed.days.map(String) : getDefaultRecurrenceForm().days,
         cadence: parsed.cadence,
         time: parsed.time || '08:00',
-        interval: String(parsed.interval || 1)
+        interval: String(parsed.interval || 1),
+        dayOfMonth: String(parsed.dayOfMonth || 1)
     };
 }
 
@@ -149,7 +151,8 @@ function buildTimingValues(body) {
         days: body.recurrence_days,
         cadence: body.recurrence_cadence,
         time: body.recurrence_time,
-        interval: body.recurrence_interval
+        interval: body.recurrence_interval,
+        dayOfMonth: body.recurrence_day_of_month
     });
     return {
         schedule_type: SCHEDULE_TYPES.CRON,

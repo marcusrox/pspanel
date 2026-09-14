@@ -191,7 +191,7 @@
         }
         .weekday-choice:has(input:checked) span { border-color: #818cf8; background: rgba(79, 70, 229, 0.2); color: #e0e7ff; }
         .weekday-choice input:focus-visible + span { outline: 3px solid rgba(96, 165, 250, 0.5); outline-offset: 2px; }
-        .cadence-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(130px, 0.8fr); gap: 0.75rem; align-items: end; }
+        .cadence-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(130px, 0.8fr); gap: 0.75rem; align-items: start; }
         .cadence-grid .form-group { margin-bottom: 0; }
         .timezone-note { display: flex; gap: 0.45rem; margin-top: 0.75rem; color: var(--text-secondary); font-size: 0.74rem; line-height: 1.4; }
         .timezone-note i { margin-top: 0.15rem; color: #a5b4fc; }
@@ -311,7 +311,7 @@
                                 <span class="card-heading-icon"><i class="fas fa-calendar-alt" aria-hidden="true"></i></span>
                                 <div>
                                     <h2 id="timingCardTitle">Quando executar</h2>
-                                    <p>Defina uma execução única ou uma recorrência semanal.</p>
+                                    <p>Defina uma execução única ou recorrente, incluindo mensal.</p>
                                 </div>
                             </div>
                             <span class="timezone-badge" title="Fuso usado no cálculo das execuções">
@@ -350,6 +350,7 @@
                             </div>
 
                             <div id="cronTimingPanel" class="timing-panel" hidden>
+                                <div id="weekdayPanel">
                                 <div class="weekday-heading">
                                     <span class="field-label">Dias da semana</span>
                                     <label class="all-days-choice">
@@ -366,6 +367,7 @@
                                     <% }); %>
                                 </div>
 
+                                </div>
                                 <div class="cadence-grid">
                                     <div class="form-group">
                                         <label for="recurrence_cadence">Frequência</label>
@@ -373,9 +375,19 @@
                                             <option value="fixed_time" <%= recurrenceForm.cadence === 'fixed_time' ? 'selected' : '' %>>Em um horário específico</option>
                                             <option value="minutes" <%= recurrenceForm.cadence === 'minutes' ? 'selected' : '' %>>A cada N minutos</option>
                                             <option value="hours" <%= recurrenceForm.cadence === 'hours' ? 'selected' : '' %>>A cada N horas</option>
+                                            <option value="monthly" <%= recurrenceForm.cadence === 'monthly' ? 'selected' : '' %>>Mensal</option>
                                         </select>
                                     </div>
 
+                                    <div id="monthlyDayPanel" class="cadence-panel form-group" hidden>
+                                        <label for="recurrence_day_of_month">Dia do mês</label>
+                                        <select name="recurrence_day_of_month" id="recurrence_day_of_month" aria-describedby="monthlyDayHint">
+                                            <% for (let day = 1; day <= 31; day += 1) { %>
+                                                <option value="<%= day %>" <%= String(recurrenceForm.dayOfMonth || '1') === String(day) ? 'selected' : '' %>><%= day %></option>
+                                            <% } %>
+                                        </select>
+                                        <p class="hint" id="monthlyDayHint">Meses em que o dia escolhido não existe serão pulados.</p>
+                                    </div>
                                     <div id="fixedTimePanel" class="cadence-panel form-group">
                                         <label for="recurrence_time">Horário</label>
                                         <input type="time" name="recurrence_time" id="recurrence_time" value="<%= recurrenceForm.time %>">
@@ -430,6 +442,7 @@
 
         <%- include('partials/app-footer') %>
     </main>
+    <script src="/js/monthlyRecurrence.js"></script>
     <script>
         const scriptsData = <%- JSON.stringify(scripts || []).replace(/</g, '\\u003c') %>;
         const initialScriptName = <%- JSON.stringify(schedule ? schedule.script_name : '').replace(/</g, '\\u003c') %>;
@@ -454,7 +467,7 @@
                 }
 
                 const selectedType = document.querySelector('input[name="schedule_type"]:checked').value;
-                if (selectedType === 'cron' && !getSelectedWeekdays().length) {
+                if (selectedType === 'cron' && document.getElementById('recurrence_cadence').value !== 'monthly' && !getSelectedWeekdays().length) {
                     event.preventDefault();
                     alert('Selecione pelo menos um dia da semana.');
                 }
@@ -481,6 +494,7 @@
                 updateRecurrencePreview();
             }));
             document.getElementById('recurrence_time').addEventListener('input', updateRecurrencePreview);
+            document.getElementById('recurrence_day_of_month').addEventListener('change', updateRecurrencePreview);
             document.getElementById('minute_interval').addEventListener('change', updateRecurrencePreview);
             document.getElementById('hour_interval').addEventListener('change', updateRecurrencePreview);
 
@@ -509,10 +523,14 @@
 
         function updateCadencePanels() {
             const cadence = document.getElementById('recurrence_cadence').value;
-            setPanelEnabled(document.getElementById('fixedTimePanel'), cadence === 'fixed_time');
+            const isMonthly = cadence === 'monthly';
+            setPanelEnabled(document.getElementById('weekdayPanel'), !isMonthly);
+            setPanelEnabled(document.getElementById('monthlyDayPanel'), isMonthly);
+            document.getElementById('recurrence_day_of_month').required = isMonthly;
+            setPanelEnabled(document.getElementById('fixedTimePanel'), cadence === 'fixed_time' || isMonthly);
             setPanelEnabled(document.getElementById('minuteIntervalPanel'), cadence === 'minutes');
             setPanelEnabled(document.getElementById('hourIntervalPanel'), cadence === 'hours');
-            document.getElementById('recurrence_time').required = cadence === 'fixed_time';
+            document.getElementById('recurrence_time').required = cadence === 'fixed_time' || isMonthly;
             updateRecurrencePreview();
         }
 
@@ -523,6 +541,17 @@
         }
 
         function buildPreviewCron() {
+            if (document.getElementById('recurrence_cadence').value === 'monthly') {
+                const time = document.getElementById('recurrence_time').value;
+                if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) return null;
+                try {
+                    const day = monthlyRecurrence.parseDayOfMonth(document.getElementById('recurrence_day_of_month').value);
+                    const [hour, minute] = time.split(':').map(Number);
+                    return `${minute} ${hour} ${day} * *`;
+                } catch (error) {
+                    return null;
+                }
+            }
             const days = getSelectedWeekdays();
             if (!days.length) return null;
             const dayField = days.length === 7 ? '*' : days.join(',');
@@ -542,6 +571,9 @@
         }
 
         function describePreview(days) {
+            if (document.getElementById('recurrence_cadence').value === 'monthly') {
+                return `Mensal, dia ${document.getElementById('recurrence_day_of_month').value}, às ${document.getElementById('recurrence_time').value}`;
+            }
             const dayNames = ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado'];
             const prefix = days.length === 7 ? 'Todos os dias' : joinPreviewWords(days.map((day) => dayNames[day]));
             const cadence = document.getElementById('recurrence_cadence').value;
@@ -562,6 +594,13 @@
 
         function getPreviewOccurrences(days) {
             const cadence = document.getElementById('recurrence_cadence').value;
+            if (cadence === 'monthly') {
+                return monthlyRecurrence.getMonthlyOccurrences({
+                    dayOfMonth: document.getElementById('recurrence_day_of_month').value,
+                    time: document.getElementById('recurrence_time').value,
+                    after: new Date(), count: 3, timezone: scheduleTimezone
+                }).map((value) => new Date(value));
+            }
             const time = document.getElementById('recurrence_time').value.split(':').map(Number);
             const interval = Number(document.getElementById(cadence === 'minutes' ? 'minute_interval' : 'hour_interval').value);
             const formatter = new Intl.DateTimeFormat('en-US', {
@@ -603,7 +642,9 @@
             occurrencePreview.replaceChildren();
 
             if (!cron) {
-                description.textContent = 'Selecione pelo menos um dia da semana.';
+                description.textContent = document.getElementById('recurrence_cadence').value === 'monthly'
+                    ? 'Informe um dia do mês e horário válidos.'
+                    : 'Selecione pelo menos um dia da semana.';
                 cronPreview.textContent = '—';
                 return;
             }

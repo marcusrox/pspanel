@@ -9,6 +9,20 @@ const {
     buildScheduleFailureState
 } = require('../src/services/scheduleRetryPolicy');
 
+test('mensal mantém retry e retoma mês válido após esgotamento', () => {
+    const schedule = {
+        enabled: 1, retry_attempt_count: 0, schedule_type: 'cron',
+        cron_expression: '0 8 31 * *', schedule_timezone: 'America/Sao_Paulo'
+    };
+    const policy = { retryIntervalMinutes: 5, maxRetryAttempts: 1 };
+    const failedAt = new Date('2026-01-31T11:01:00Z');
+    assert.equal(buildScheduleFailureState(schedule, policy, failedAt).nextRunAt, '2026-01-31T11:06:00.000Z');
+    const exhausted = buildScheduleFailureState({ ...schedule, retry_attempt_count: 1 }, policy, failedAt);
+    assert.equal(exhausted.nextRunAt, '2026-03-31T11:00:00.000Z');
+    assert.equal(exhausted.retryAttemptCount, 0);
+    assert.equal(exhausted.enabled, true);
+});
+
 test('normaliza defaults e valores persistidos válidos', () => {
     assert.deepEqual(normalizeRetryPolicy({}, { warn: () => {} }), RETRY_DEFAULTS);
     assert.deepEqual(normalizeRetryPolicy({

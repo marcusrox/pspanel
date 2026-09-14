@@ -1,3 +1,4 @@
+const { parseDayOfMonth, getMonthlyOccurrences } = require('../../public/js/monthlyRecurrence');
 const SCHEDULE_TIMEZONE = 'America/Sao_Paulo';
 const SCHEDULE_TYPES = Object.freeze({
     ONCE: 'once',
@@ -6,7 +7,8 @@ const SCHEDULE_TYPES = Object.freeze({
 const CADENCES = Object.freeze({
     FIXED_TIME: 'fixed_time',
     MINUTES: 'minutes',
-    HOURS: 'hours'
+    HOURS: 'hours',
+    MONTHLY: 'monthly'
 });
 const ALLOWED_MINUTE_INTERVALS = Object.freeze([1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30]);
 const ALLOWED_HOUR_INTERVALS = Object.freeze([1, 2, 3, 4, 6, 8, 12]);
@@ -71,7 +73,12 @@ function parseTime(value) {
     return { hour, minute };
 }
 
-function buildCronExpression({ days: rawDays, cadence, time, interval }) {
+function buildCronExpression({ days: rawDays, cadence, time, interval, dayOfMonth }) {
+    if (cadence === CADENCES.MONTHLY) {
+        const day = parseDayOfMonth(dayOfMonth);
+        const { hour, minute } = parseTime(time);
+        return `${minute} ${hour} ${day} * *`;
+    }
     const days = normalizeDays(rawDays);
     const dayField = daysToCron(days);
 
@@ -103,6 +110,16 @@ function buildCronExpression({ days: rawDays, cadence, time, interval }) {
 function parseCronExpression(expression) {
     if (typeof expression !== 'string') throw new Error('Expressão de recorrência inválida.');
     const normalized = expression.trim().replace(/\s+/g, ' ');
+    const monthlyMatch = normalized.match(/^(\d{1,2}) (\d{1,2}) (\d{1,2}) \* \*$/);
+    if (monthlyMatch) {
+        const minute = Number(monthlyMatch[1]);
+        const hour = Number(monthlyMatch[2]);
+        const dayOfMonth = parseDayOfMonth(monthlyMatch[3]);
+        const time = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+        const expression = buildCronExpression({ cadence: CADENCES.MONTHLY, dayOfMonth, time });
+        if (expression !== normalized) throw new Error('Expressão de recorrência não está normalizada.');
+        return { expression, cadence: CADENCES.MONTHLY, dayOfMonth, time, hour, minute };
+    }
     const minuteMatch = normalized.match(/^\*\/(\d+) \* \* \* ([*\d,]+)$/);
     if (minuteMatch) {
         const interval = Number(minuteMatch[1]);
@@ -208,6 +225,10 @@ function getNextOccurrences(expression, options = {}) {
 
     const parsed = parseCronExpression(expression);
     const occurrences = [];
+    if (parsed.cadence === CADENCES.MONTHLY) {
+        assertTimezone(timezone);
+        return getMonthlyOccurrences({ ...parsed, after, count, timezone });
+    }
     let cursor = Math.floor(after.getTime() / 60000) * 60000 + 60000;
     const maxIterations = 8 * 24 * 60 * count;
 
@@ -236,6 +257,9 @@ function joinWords(words) {
 
 function describeCronExpression(expression) {
     const parsed = parseCronExpression(expression);
+    if (parsed.cadence === CADENCES.MONTHLY) {
+        return `Mensal, dia ${parsed.dayOfMonth}, às ${parsed.time}`;
+    }
     const days = parsed.days.length === 7
         ? 'Todos os dias'
         : joinWords(parsed.days.map((day) => DAY_NAMES[day]));

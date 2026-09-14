@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const ejs = require('ejs');
+const vm = require('node:vm');
 
 const projectRoot = path.join(__dirname, '..');
 
@@ -32,6 +33,77 @@ function buildFormLocals(overrides = {}) {
         ...overrides
     };
 }
+
+test('formulário mensal preserva seleção, alterna campos e calcula prévia igual ao servidor', async () => {
+    const html = await ejs.renderFile(path.join(projectRoot, 'views/schedule-form.ejs'), buildFormLocals({
+        mode: 'edit', schedule: { id: 66, script_name: 'Example.ps1', schedule_type: 'cron', enabled: 1 },
+        recurrenceForm: { days: [], cadence: 'monthly', dayOfMonth: '31', time: '08:00', interval: '1' }
+    }));
+    assert.match(html, /value="monthly" selected/);
+    assert.match(html, /value="31" selected/);
+    assert.match(html, /Meses em que o dia escolhido não existe serão pulados/);
+    const elements = Object.fromEntries([
+        'recurrence_cadence', 'recurrence_day_of_month', 'recurrence_time', 'minute_interval', 'hour_interval',
+        'weekdayPanel', 'monthlyDayPanel', 'fixedTimePanel', 'minuteIntervalPanel', 'hourIntervalPanel',
+        'onceTimingPanel', 'cronTimingPanel', 'next_run_at', 'recurrenceDescription', 'cronPreview', 'occurrencePreview'
+    ].map((id) => [id, { value: '', children: [], querySelectorAll: () => [],
+        replaceChildren() { this.children = []; }, appendChild(child) { this.children.push(child); }
+    }]));
+    elements.recurrence_cadence.value = 'monthly';
+    elements.recurrence_day_of_month.value = '31';
+    elements.recurrence_time.value = '08:00';
+    elements.minute_interval.value = '5';
+    elements.hour_interval.value = '2';
+    const weekday = { value: '1', disabled: false };
+    elements.weekdayPanel.querySelectorAll = () => [weekday];
+    elements.monthlyDayPanel.querySelectorAll = () => [elements.recurrence_day_of_month];
+    elements.fixedTimePanel.querySelectorAll = () => [elements.recurrence_time];
+    elements.minuteIntervalPanel.querySelectorAll = () => [elements.minute_interval];
+    elements.hourIntervalPanel.querySelectorAll = () => [elements.hour_interval];
+    elements.cronTimingPanel.querySelectorAll = () => [weekday, elements.recurrence_day_of_month,
+        elements.recurrence_time, elements.minute_interval, elements.hour_interval];
+    const selectedType = { value: 'cron' };
+    class FixedDate extends Date {
+        constructor(...args) { super(...(args.length ? args : ['2026-01-31T11:00:00Z'])); }
+        static now() { return new Date('2026-01-31T11:00:00Z').getTime(); }
+    }
+    const context = vm.createContext({ window: {}, Date: FixedDate, Intl, document: {
+        addEventListener: () => {}, getElementById: (id) => elements[id],
+        querySelectorAll: () => [weekday], querySelector: () => selectedType,
+        createElement: () => ({ textContent: '' })
+    } });
+    vm.runInContext(fs.readFileSync(path.join(projectRoot, 'public/js/monthlyRecurrence.js'), 'utf8'), context);
+    context.monthlyRecurrence = context.window.monthlyRecurrence;
+    vm.runInContext([...html.matchAll(/<script>([\s\S]*?)<\/script>/g)][0][1], context);
+    vm.runInContext('updateTimingPanels()', context);
+    assert.equal(elements.weekdayPanel.hidden, true);
+    assert.equal(weekday.disabled, true);
+    assert.equal(elements.recurrence_day_of_month.disabled, false);
+    assert.equal(elements.recurrence_time.required, true);
+    assert.equal(elements.minute_interval.disabled, true);
+    assert.equal(elements.hour_interval.disabled, true);
+    assert.equal(elements.cronPreview.textContent, '0 8 31 * *');
+    assert.equal(elements.recurrenceDescription.textContent, 'Mensal, dia 31, às 08:00');
+    const dates = vm.runInContext('getPreviewOccurrences([]).map((date) => date.toISOString())', context);
+    const { getNextOccurrences } = require('../src/services/scheduleRecurrence');
+    assert.deepEqual(Array.from(dates), getNextOccurrences('0 8 31 * *', {
+        after: '2026-01-31T11:00:00Z', count: 3
+    }));
+    selectedType.value = 'once';
+    vm.runInContext('updateTimingPanels()', context);
+    assert.equal(elements.recurrence_day_of_month.disabled, true);
+    selectedType.value = 'cron';
+    elements.recurrence_cadence.value = 'fixed_time';
+    vm.runInContext('updateTimingPanels()', context);
+    assert.equal(weekday.disabled, false);
+    assert.equal(elements.monthlyDayPanel.hidden, true);
+    assert.equal(elements.recurrence_day_of_month.disabled, true);
+    assert.equal(elements.recurrence_time.value, '08:00');
+    elements.recurrence_cadence.value = 'hours';
+    vm.runInContext('updateCadencePanels()', context);
+    assert.equal(elements.hour_interval.disabled, false);
+    assert.equal(elements.recurrence_time.disabled, true);
+});
 
 for (const relativePath of ['views/schedule-form.ejs', 'views/schedules.ejs']) {
     test(`compila ${relativePath}`, () => {

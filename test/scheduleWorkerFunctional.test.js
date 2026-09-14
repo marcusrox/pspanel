@@ -30,7 +30,7 @@ function buildFailureState(row, policy, failedAt) {
     };
 }
 
-function loadSchedule(t, { database = {}, history = {} } = {}) {
+function loadSchedule(t, { database = {}, history = {}, recurrence } = {}) {
     const restores = [
         installModuleMock(projectPath('src', 'database', 'connection.js'), {
             run: async () => ({ changes: 1, lastID: 1 }),
@@ -51,7 +51,7 @@ function loadSchedule(t, { database = {}, history = {} } = {}) {
             buildPowerShellCommandArgs: () => [],
             isPowerShellExecutionSuccessful: (code, stderr) => code === 0 && !stderr
         }),
-        installModuleMock(projectPath('src', 'services', 'scheduleRecurrence.js'), {
+        installModuleMock(projectPath('src', 'services', 'scheduleRecurrence.js'), recurrence || {
             SCHEDULE_TYPES: { ONCE: 'once', CRON: 'cron' },
             getNextOccurrence: () => '2026-08-19T11:00:00.000Z'
         }),
@@ -74,6 +74,34 @@ function loadSchedule(t, { database = {}, history = {} } = {}) {
     });
     return freshRequire(projectPath('src', 'models', 'Schedule.js'));
 }
+
+test('worker mensal com sucesso retoma próximo mês válido e zera retentativas', async (t) => {
+    const Schedule = loadSchedule(t, { recurrence: require('../src/services/scheduleRecurrence') });
+    const recorded = [];
+    const row = {
+        id: 66, script_name: 'Mensal.ps1', parameters: '', enabled: 1,
+        schedule_type: 'cron', cron_expression: '0 8 31 * *',
+        schedule_timezone: 'America/Sao_Paulo', retry_attempt_count: 1
+    };
+    t.after(patchObject(Schedule, {
+        clearStaleLocks: async () => {}, findDueCandidates: async () => [row],
+        setLock: async () => true, appendAudit: async () => {},
+        recordRunResult: async (...args) => { recorded.push(args); }
+    }));
+    const results = await Schedule.executeDueJobs('C:\\Fixture', {
+        fileSystem: { existsSync: () => true, readFileSync: () => '' },
+        executeProcess: async () => ({ code: 0, stdout: 'ok', stderr: '' }),
+        history: { addEntry: async () => 1, updateEntry: async () => {} },
+        loadRetryPolicy: async () => ({ retryIntervalMinutes: 5, maxRetryAttempts: 3 }),
+        parseParameters: () => ({ parameters: [] }), getMissingParameters: () => [],
+        parseProvidedParameters: () => ({}), tokenizeArguments: () => [],
+        now: () => new Date('2026-01-31T11:06:00Z')
+    });
+    assert.deepEqual(results, [{ id: 66, ok: true, exitCode: 0 }]);
+    assert.equal(recorded[0][1].next_run_at, '2026-03-31T11:00:00.000Z');
+    assert.equal(recorded[0][1].retry_attempt_count, 0);
+    assert.equal(recorded[0][1].enabled, true);
+});
 
 test('worker seleciona somente jobs vencidos, habilitados e sem lock vigente', async (t) => {
     const now = Date.now();

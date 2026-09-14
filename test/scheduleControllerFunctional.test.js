@@ -35,6 +35,60 @@ function loadController(t, schedule) {
     return freshRequire(projectPath('src', 'controllers', 'scheduleController.js'));
 }
 
+test('controller cria, lista, restaura e atualiza mensal sem exigir dias da semana', async (t) => {
+    let stored;
+    const controller = loadController(t, {
+        create: async (value) => { stored = { ...value, id: 66 }; return 66; },
+        findAll: async () => [stored],
+        findById: async () => stored,
+        update: async (id, value) => { stored = { ...value, id }; return 1; }
+    });
+    const body = {
+        script_name: 'Mensal.ps1', enabled: 'on', schedule_type: 'cron',
+        recurrence_cadence: 'monthly', recurrence_day_of_month: '31', recurrence_time: '08:00'
+    };
+    const created = createResponse();
+    await controller.create(createRequest({ body }), created);
+    assert.equal(created.redirectedTo, '/schedules');
+    assert.equal(stored.cron_expression, '0 8 31 * *');
+    assert.equal(stored.schedule_type, 'cron');
+    assert.equal(stored.schedule_timezone, 'America/Sao_Paulo');
+
+    const edit = createResponse();
+    await controller.editForm(createRequest({ params: { id: '66' } }), edit);
+    assert.equal(edit.body.recurrenceForm.cadence, 'monthly');
+    assert.equal(edit.body.recurrenceForm.dayOfMonth, '31');
+    assert.equal(edit.body.recurrenceForm.time, '08:00');
+
+    const list = createResponse();
+    await controller.list(createRequest(), list);
+    assert.equal(list.body.schedules[0].recurrence_description, 'Mensal, dia 31, às 08:00');
+
+    const updated = createResponse();
+    await controller.update(createRequest({ params: { id: '66' }, body: {
+        ...body, recurrence_day_of_month: '15', recurrence_time: '09:30'
+    } }), updated);
+    assert.equal(updated.redirectedTo, '/schedules');
+    assert.equal(stored.cron_expression, '30 9 15 * *');
+});
+
+test('controller rejeita dia mensal inválido na criação e edição antes de persistir', async (t) => {
+    const controller = loadController(t, {
+        create: async () => assert.fail('Não deve persistir'),
+        update: async () => assert.fail('Não deve persistir')
+    });
+    for (const day of [undefined, '', '0', '-1', '1.5', 'texto', ['1', '2'], '32']) {
+        for (const action of ['create', 'update']) {
+            const request = createRequest({ params: { id: '66' }, body: {
+                script_name: 'Mensal.ps1', schedule_type: 'cron', recurrence_cadence: 'monthly',
+                recurrence_day_of_month: day, recurrence_time: '08:00'
+            } });
+            await controller[action](request, createResponse());
+            assert.match(request.flashes.at(-1).message, /dia do mês/);
+        }
+    }
+});
+
 test('controller lista agendamentos com politica de retry simulada', async (t) => {
     const controller = loadController(t, {
         findAll: async () => [{
