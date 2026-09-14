@@ -155,6 +155,11 @@ function Send-PSPanelEmail {
         [AllowEmptyString()]
         [string]$FromName = '',
 
+        # Vazio preserva o remetente configurado para os scripts existentes.
+        [Parameter(Mandatory = $false)]
+        [AllowEmptyString()]
+        [string]$FromAddress = '',
+
         [Parameter(Mandatory = $false)]
         [string[]]$AttachmentPath
     )
@@ -174,6 +179,9 @@ function Send-PSPanelEmail {
     if ($FromName.Length -gt 256) {
         throw 'O nome do remetente excede o limite de 256 caracteres.'
     }
+    if ($FromAddress -ne '' -and $FromAddress -notmatch '^[^\s@<>\"]+@[^\s@<>\"]+\.[^\s@<>\"]+$') {
+        throw 'O endereco do remetente deve conter somente um email valido.'
+    }
 
     Import-PSPanelEmailAssemblies
     $config = Get-PSPanelEmailConfiguration
@@ -189,7 +197,7 @@ function Send-PSPanelEmail {
         }
         $fromMailbox = [MimeKit.MailboxAddress]::new(
             $effectiveFromName,
-            $config.FromAddress
+            $(if ($FromAddress -eq '') { $config.FromAddress } else { $FromAddress })
         )
         $message.From.Add($fromMailbox)
         foreach ($address in (ConvertTo-PSPanelMailboxAddresses -Addresses $To -FieldName 'To')) { $message.To.Add($address) }

@@ -185,9 +185,9 @@ As regras cadastrais devem usar o seguinte perfil:
 | Tipo | Campos obrigatorios | Regras adicionais |
 | --- | --- | --- |
 | `Service` | `Description` | senha de servico e coerencia com SPN |
-| `Funcionario` | `Description`, `employeeID`, `Department`, `Title`, `Manager` | gestor valido e ativo |
-| `Estagiario` | `Description`, `employeeID`, `Department`, `Title`, `Manager` | gestor valido e ativo; expiracao obrigatoria |
-| `Terceirizado` | `Description`, `employeeID`, `Company`, `Department`, `Title`, `Manager` | gestor valido e ativo; expiracao obrigatoria |
+| `Funcionario` | `Description`, `employeeID`, `Department`, `Title`, `Manager` | gestor valido |
+| `Estagiario` | `Description`, `employeeID`, `Department`, `Title`, `Manager` | gestor valido; expiracao obrigatoria |
+| `Terceirizado` | `Description`, `employeeID`, `Company`, `Department`, `Title`, `Manager` | gestor valido; expiracao obrigatoria |
 | Sem tipo definido | `Description`, `employeeID`, `Department`, `Title`, `Manager` | ocorrencia de tipo ausente ou invalido |
 
 Contas `Service` nao devem ser cobradas por `employeeID`, `Company`,
@@ -388,13 +388,12 @@ consolidar as duas ocorrencias sem duplicar a conta.
 - A evidencia deve listar exatamente os campos ausentes.
 - Para contas `Service`, exigir somente `Description` neste criterio.
 
-#### CAD-002 - Gestor inexistente ou desabilitado
+#### CAD-002 - Referencia de gestor invalida
 
-- Severidade: alta quando o gestor esta desabilitado e media quando a
-  referencia e invalida.
-- Condicao:
-  - `Manager` possui DN que nao pode ser resolvido como usuario; ou
-  - o usuario apontado por `Manager` possui `Enabled = False`.
+- Severidade: media.
+- Condicao: `Manager` possui DN que nao pode ser resolvido como usuario.
+- O estado `Enabled` do gestor nao deve ser validado. Um gestor desabilitado
+  com referencia valida nao gera ocorrencia por essa condicao.
 - Gestor simplesmente ausente deve permanecer em `CAD-001`, sem gerar
   `CAD-002` adicional.
 
@@ -677,8 +676,8 @@ scripts-ps/modules/PSPanel.Email/PSPanel.Email.psm1
 - `Estagiario` e `Terceirizado` sem expiracao recebem `CAD-004`.
 - Conta com SPN e tipo diferente de `Service` recebe `CAD-006`.
 - Duplicidades ignoram caixa e espacos externos.
-- Gestor desabilitado ou invalido e identificado sem consulta repetida por
-  usuario.
+- Referencia de gestor invalida e identificada sem consulta repetida por usuario.
+- Gestor desabilitado com referencia valida nao gera `CAD-002`.
 - Uma conta aparece uma unica vez com todas as suas ocorrencias.
 - O relatorio diferencia contas afetadas de total de ocorrencias.
 - O relatorio apresenta total por tipo, incluindo contas sem tipo definido.
@@ -731,7 +730,9 @@ scripts-ps/modules/PSPanel.Email/PSPanel.Email.psm1
     `Terceirizado`, incluindo `Company` para terceirizados.
 20. Validar `Estagiario` e `Terceirizado` com e sem expiracao e confirmar
     `CAD-004` somente quando aplicavel.
-21. Validar gestor habilitado, desabilitado, ausente e DN invalido.
+21. Confirmar que gestores habilitados e desabilitados com DN valido nao geram
+    `CAD-002`; DN invalido gera `CAD-002` de severidade media, e gestor ausente
+    continua sujeito aos criterios de campos obrigatorios e responsavel ausente.
 22. Criar duplicidades de email, UPN e matricula com variacoes de caixa e
     espacos; confirmar normalizacao e mascara.
 23. Inserir caracteres `&`, `<`, `>`, aspas e texto semelhante a HTML em
@@ -781,5 +782,14 @@ funcionais sugeridos. Nao iniciar nem reutilizar servidor web na porta `3000`.
 
 - Data: 2026-07-24 19:42:31 -03:00
 - Modelo: GPT-5
+- Versao: nao informado
+- Acao: atualizacao
+
+---
+
+## Assinatura da LLM
+
+- Data: 2026-09-14 14:33:32 -03:00
+- Modelo: GPT-6
 - Versao: nao informado
 - Acao: atualizacao

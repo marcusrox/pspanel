@@ -332,7 +332,7 @@ function New-AttentionReportHtml {
         'SEC-008' = "Conta habilitada e privilegiada sem logon h&aacute; mais de $PrivilegedInactiveThreshold dias, ou sem qualquer logon depois da toler&acirc;ncia de $NeverLoggedGraceThreshold dias."
         'SEC-010' = "Conta habilitada com employeeType Service cuja senha excede $PasswordAgeThreshold dias ou n&atilde;o possui PasswordLastSet v&aacute;lido, independentemente da presen&ccedil;a de SPN."
         'CAD-001' = 'Conta habilitada com campos obrigat&oacute;rios ausentes conforme seu tipo. Service exige Description; Funcionario, Estagiario e contas sem tipo exigem Department, Title e Manager; Terceirizado exige Company e Manager.'
-        'CAD-002' = 'Conta habilitada cujo atributo Manager aponta para um usu&aacute;rio desabilitado ou para uma refer&ecirc;ncia que n&atilde;o pode ser resolvida.'
+        'CAD-002' = 'Conta habilitada cujo atributo Manager aponta para uma refer&ecirc;ncia que n&atilde;o pode ser resolvida como usu&aacute;rio.'
         'CAD-003' = 'Conta envolvida em duplicidade de mail, UserPrincipalName ou employeeID, comparados sem diferenciar mai&uacute;sculas, min&uacute;sculas e espa&ccedil;os externos.'
         'CAD-004' = 'Conta habilitada com employeeType Estagiario ou Terceirizado, mas sem AccountExpirationDate.'
         'CAD-005' = 'Conta habilitada com employeeType vazio ou diferente dos valores permitidos, ou sem respons&aacute;vel identific&aacute;vel conforme seu tipo.'
@@ -672,7 +672,7 @@ try {
         }
 
         try {
-            $resolvedManager = Get-ADUser -Identity $managerDn -Properties Enabled -ErrorAction Stop
+            $resolvedManager = Get-ADUser -Identity $managerDn -ErrorAction Stop
             $managerCache[$managerDn] = $resolvedManager
         }
         catch {
@@ -804,11 +804,6 @@ try {
                     Add-AccountFinding -Account $account -Code 'CAD-002' -Category 'Cadastro' -Severity 'Media' `
                         -Evidence 'O Distinguished Name informado em Manager nao foi resolvido como usuario.' `
                         -RecommendedAction 'Corrigir a referencia de gestor no sistema de origem.'
-                }
-                elseif (-not [bool]$manager.Enabled) {
-                    Add-AccountFinding -Account $account -Code 'CAD-002' -Category 'Cadastro' -Severity 'Alta' `
-                        -Evidence "O gestor $([string]$manager.SamAccountName) esta desabilitado." `
-                        -RecommendedAction 'Definir um gestor ativo e revisar o vinculo organizacional.'
                 }
             }
 
