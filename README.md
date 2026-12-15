@@ -112,6 +112,20 @@ Iniciar em modo desenvolvimento com `nodemon`:
 npm run dev
 ```
 
+O modo desenvolvimento usa `http://localhost:3100`, mesmo quando o `.env`
+define outra porta. Para escolher uma porta, defina `PORT` no terminal antes
+de executar o comando, por exemplo no PowerShell:
+
+```powershell
+$env:PORT = '3101'
+npm run dev
+```
+
+O navegador abre em `/dev-login` somente quando a nova instancia confirma que
+esta pronta. Se a porta estiver ocupada, o servidor informa o conflito sem
+abrir o navegador nem encerrar o processo que ja ocupa a porta. O nodemon
+permanece aguardando uma alteracao para tentar reiniciar a aplicacao.
+
 Executar o worker de agendamentos:
 
 ```bash

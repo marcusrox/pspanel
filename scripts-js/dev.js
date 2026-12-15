@@ -1,24 +1,30 @@
-const http = require('http');
+const { randomUUID } = require('crypto');
+const readline = require('readline');
 const { spawn } = require('child_process');
 
-const port = process.env.PORT || 3000;
+const port = Number(process.env.PORT || 3100);
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    console.error('PORT deve ser um numero inteiro entre 1 e 65535.');
+    process.exit(1);
+}
+const instanceId = randomUUID();
 const baseUrl = `http://localhost:${port}`;
-const readinessUrl = `${baseUrl}/login`;
 const devLoginUrl = `${baseUrl}/dev-login`;
 const nodemonPath = require.resolve('nodemon/bin/nodemon.js');
 
 const nodemon = spawn(process.execPath, [nodemonPath, 'app.js'], {
     env: {
         ...process.env,
+        PORT: String(port),
         NODE_ENV: 'development',
-        DEV_AUTO_LOGIN_LOCAL: 'true'
+        DEV_AUTO_LOGIN_LOCAL: 'true',
+        PSPANEL_DEV_INSTANCE_ID: instanceId
     },
-    stdio: 'inherit'
+    stdio: ['inherit', 'pipe', 'inherit']
 });
 
 let browserOpened = false;
-let attempts = 0;
-const maxAttempts = 120;
+let stopped = false;
 
 function openBrowser() {
     let command;
@@ -48,36 +54,27 @@ function openBrowser() {
     browser.unref();
 }
 
-function waitForServer() {
-    if (browserOpened || attempts >= maxAttempts) {
-        if (!browserOpened) {
-            console.log(`O navegador nao foi aberto porque o servidor nao respondeu. Acesse manualmente: ${devLoginUrl}`);
+// A confirmacao vem do app iniciado por este lancador, apos o listen.
+// Nao consultar /login: outro processo na mesma porta poderia responder.
+const output = readline.createInterface({ input: nodemon.stdout });
+output.on('line', (line) => {
+    if (line === `PSPANEL_DEV_READY:${instanceId}:${port}`) {
+        if (!browserOpened && !stopped) {
+            browserOpened = true;
+            openBrowser();
         }
         return;
     }
-
-    attempts += 1;
-
-    const request = http.get(readinessUrl, (response) => {
-        response.resume();
-        browserOpened = true;
-        openBrowser();
-    });
-
-    request.setTimeout(500);
-    request.on('timeout', () => request.destroy());
-    request.on('error', () => {
-        setTimeout(waitForServer, 500);
-    });
-}
+    console.log(line);
+});
 
 nodemon.on('error', (error) => {
+    stopped = true;
     console.error(`Erro ao iniciar o ambiente de desenvolvimento: ${error.message}`);
     process.exitCode = 1;
 });
 
 nodemon.on('exit', (code) => {
+    stopped = true;
     process.exitCode = code ?? 1;
 });
-
-waitForServer();

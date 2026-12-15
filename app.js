@@ -169,11 +169,22 @@ async function start() {
     await User.initialize();
     await AccessAudit.initialize();
 
-    app.listen(PORT, () => {
+    const server = app.listen(PORT, () => {
       console.log(`Servidor rodando na porta ${PORT}`);
       console.log(`URL: http://localhost:${PORT}`);
       console.log(`Iniciando servidor em ambiente: ${process.env.NODE_ENV}`);
       console.log(`Data e hora: ${new Date().toLocaleString()}`);
+      if (process.env.NODE_ENV === 'development' && process.env.PSPANEL_DEV_INSTANCE_ID) {
+        console.log(`PSPANEL_DEV_READY:${process.env.PSPANEL_DEV_INSTANCE_ID}:${PORT}`);
+      }
+    });
+    server.once('error', (error) => {
+      if (error.code === 'EADDRINUSE') {
+        console.error(`Nao foi possivel iniciar o servidor: a porta ${PORT} ja esta em uso. Escolha outra porta usando PORT.`);
+      } else {
+        console.error(`Nao foi possivel iniciar o servidor: ${error.message}`);
+      }
+      process.exit(1);
     });
   } catch (error) {
     console.error('Erro ao inicializar banco de dados:', error);
