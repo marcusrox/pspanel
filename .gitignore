@@ -45,6 +45,7 @@ debug/
 # Arquivos específicos do projeto
 scripts-ps/*.log
 scripts-ps/output/ 
+scripts-ps/Relatorio_YouTube_*.xlsx
 scripts-ps/Quarentena/*.xlsx
 scripts-ps/Quarentena/cache-outlook/*.txt
 database/*.sqlite
