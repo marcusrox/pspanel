@@ -36,9 +36,9 @@ Criar um script PowerShell executavel pelo PS Panel que:
 
 ## Importante
 
-Esta atualizacao da task deve ser apenas especificada neste momento. Nao
-adequar automaticamente o script existente sem nova solicitacao ou confirmacao
-do usuario.
+Em 16/09/2026, por solicitacao do usuario, foi implementada a remocao da
+SEC-010 e a exigencia de Manager para contas Service. O Manager identifica a
+pessoa responsavel pela conta de servico.
 
 ## Arquivo proposto
 
@@ -118,6 +118,8 @@ Regras:
 - registrar no cabecalho do email os valores efetivamente usados;
 - nao receber expressoes, filtros LDAP ou comandos arbitrarios;
 - manter os valores padrao acima quando o parametro for omitido.
+- `PasswordAgeDays` aplica-se somente aos tipos diferentes de `Service`.
+  Contas `Service` usam um limite fixo de 3 anos de calendario.
 
 ### Tipos de conta
 
@@ -184,15 +186,16 @@ As regras cadastrais devem usar o seguinte perfil:
 
 | Tipo | Campos obrigatorios | Regras adicionais |
 | --- | --- | --- |
-| `Service` | `Description` | senha de servico e coerencia com SPN |
+| `Service` | `Description`, `Manager` | responsavel valido; senha avaliada pela SEC-003 e coerencia com SPN |
 | `Funcionario` | `Description`, `employeeID`, `Department`, `Title`, `Manager` | gestor valido |
 | `Estagiario` | `Description`, `employeeID`, `Department`, `Title`, `Manager` | gestor valido; expiracao obrigatoria |
 | `Terceirizado` | `Description`, `employeeID`, `Company`, `Department`, `Title`, `Manager` | gestor valido; expiracao obrigatoria |
 | Sem tipo definido | `Description`, `employeeID`, `Department`, `Title`, `Manager` | ocorrencia de tipo ausente ou invalido |
 
 Contas `Service` nao devem ser cobradas por `employeeID`, `Company`,
-`Department`, `Title` ou `Manager`. O `Description` deve identificar ao menos
-o sistema, finalidade ou responsavel operacional. O relatorio apenas aponta
+`Department` ou `Title`. O `Manager` deve apontar para o usuario responsavel
+pela conta de servico. O `Description` deve identificar o sistema ou finalidade.
+O relatorio apenas aponta
 ausencia; ele nao deve interpretar texto livre para decidir se a descricao e
 suficiente.
 
@@ -275,7 +278,6 @@ As seguintes regras sao gerais e independem do tipo principal:
 
 As seguintes regras dependem do tipo:
 
-- `SEC-010`: somente `Service`;
 - `CAD-001`: campos obrigatorios conforme a matriz de tipos;
 - `CAD-004`: somente `Estagiario` e `Terceirizado`;
 - `CAD-006`: coerencia entre `employeeType` e a presenca de SPN.
@@ -306,11 +308,17 @@ matriz, alem de receberem `CAD-005`.
 #### SEC-003 - Senha antiga
 
 - Severidade: alta.
-- Condicao: conta habilitada com `PasswordLastSet` anterior ao limite definido
-  por `PasswordAgeDays`.
+- Condicao para `Service`: conta habilitada com `PasswordLastSet` estritamente
+  anterior ao horario de referencia menos 3 anos (`AddYears(-3)`), com ou sem
+  SPN. Senha com exatamente 3 anos nao gera alerta por idade. A comparacao
+  considera anos de calendario, incluindo anos bissextos, e independe de
+  `PasswordAgeDays`.
+- Para os demais tipos, permanece o limite em dias definido por `PasswordAgeDays`.
 - Se `PasswordLastSet` estiver ausente ou representar senha nunca definida,
   registrar a evidencia explicitamente, sem inventar uma data.
 - A ocorrencia e indicativa e nao autoriza troca automatica de senha.
+- Inclui contas `Service`, com ou sem SPN. A SEC-010 foi removida por
+  redundancia com este criterio; seu codigo nao deve ser reutilizado.
 
 #### SEC-004 - Senha configurada para nunca expirar
 
@@ -355,21 +363,6 @@ consolidar as duas ocorrencias sem duplicar a conta.
 - Esta e a unica regra inicial que inclui deliberadamente contas
   desabilitadas.
 
-#### SEC-010 - Conta de servico com senha antiga
-
-- Severidade: alta.
-- Condicao: conta habilitada com `employeeType = Service` e:
-  - senha anterior a `PasswordAgeDays`; ou
-  - `PasswordNeverExpires = True`; ou
-  - `PasswordLastSet` ausente.
-- A presenca de SPN nao e obrigatoria para aplicar esta regra.
-- Evidencia: tipo cadastrado, idade da senha, flags relevantes e quantidade de
-  SPNs quando houver.
-- Nao incluir o valor completo dos SPNs no email; informar apenas a quantidade
-  para reduzir exposicao.
-- Acao recomendada: revisar uso, privilegios e viabilidade de conta gerenciada,
-  como gMSA, sem migracao automatica.
-
 ### Regras de qualidade cadastral
 
 #### CAD-001 - Campos obrigatorios ausentes
@@ -386,7 +379,8 @@ consolidar as duas ocorrencias sem duplicar a conta.
   `Company`.
 - Considerar ausente o valor nulo, vazio ou composto somente por espacos.
 - A evidencia deve listar exatamente os campos ausentes.
-- Para contas `Service`, exigir somente `Description` neste criterio.
+- Para contas habilitadas `Service`, exigir `Description` e `Manager` neste
+  criterio. Manager identifica a pessoa responsavel pela conta de servico.
 
 #### CAD-002 - Referencia de gestor invalida
 
@@ -396,6 +390,7 @@ consolidar as duas ocorrencias sem duplicar a conta.
   com referencia valida nao gera ocorrencia por essa condicao.
 - Gestor simplesmente ausente deve permanecer em `CAD-001`, sem gerar
   `CAD-002` adicional.
+- Inclui o responsavel de contas habilitadas `Service`, referenciado em Manager.
 
 #### CAD-003 - Identificador ou endereco duplicado
 
@@ -419,22 +414,24 @@ consolidar as duas ocorrencias sem duplicar a conta.
 - A evidencia deve informar o tipo e que nao existe data de expiracao.
 - Nao inferir vinculo temporario por nome, OU, email ou outra heuristica.
 
-#### CAD-005 - Conta sem tipo ou responsavel identificado
+#### CAD-005 - Tipo de conta ausente ou invalido
 
 - Severidade: media.
-- Condicao de tipo:
+- Condicao de tipo, somente para contas habilitadas:
   - `employeeType` vazio caracteriza tipo ausente; ou
   - valor diferente de `Service`, `Funcionario`, `Estagiario` e
     `Terceirizado` caracteriza tipo invalido.
-- Para `Funcionario`, `Estagiario`, `Terceirizado` e contas sem tipo definido,
-  `Manager` vazio caracteriza responsavel ausente.
-- Para `Service`, `Description` vazia caracteriza responsavel ou contexto
-  operacional ausente.
-- A evidencia deve diferenciar tipo ausente, tipo invalido e responsavel
-  ausente.
+- Para todos os tipos, inclusive `Service`, Manager ausente e tratado somente
+  em `CAD-001`; Manager preenchido com referencia invalida e tratado em
+  `CAD-002`. Nenhuma dessas condicoes gera `CAD-005`.
+- Para `Service`, a ausencia de `Description` permanece em `CAD-001`;
+  Description nao substitui a pessoa responsavel indicada em Manager.
+- A evidencia deve diferenciar tipo ausente e tipo invalido.
+- Acao recomendada: registrar employeeType como Service, Funcionario,
+  Estagiario ou Terceirizado no cadastro corporativo.
 - Quando houver um valor invalido, apresenta-lo com HTML encoding.
-- Este criterio pode coexistir com `CAD-001`, mas deve aparecer como uma unica
-  ocorrencia adicional por conta, e nao como varias linhas duplicadas.
+- Este criterio pode coexistir com `CAD-001` quando faltarem outros campos
+  obrigatorios, sinalizando problemas distintos, sem duplicar o alerta de Manager.
 
 #### CAD-006 - Classificacao incompativel com SPN
 
@@ -586,7 +583,7 @@ validar parametros
   -> indexar gestores e campos sujeitos a duplicidade
   -> classificar contas por employeeType
   -> marcar valores vazios ou invalidos como Sem tipo definido
-  -> aplicar SEC-001 a SEC-010
+  -> aplicar SEC-001 a SEC-009
   -> aplicar CAD-001 a CAD-006
   -> consolidar e ordenar ocorrencias por conta
   -> montar HTML com valores escapados
@@ -659,7 +656,10 @@ scripts-ps/modules/PSPanel.Email/PSPanel.Email.psm1
 - A coleta solicita somente usuarios e atributos necessarios.
 - Contas de computador nao sao avaliadas.
 - Grupos privilegiados diretos e aninhados sao considerados.
-- Cada regra de `SEC-001` a `SEC-010` possui teste correspondente.
+- Cada regra de `SEC-001` a `SEC-009` possui teste correspondente.
+- SEC-010 nao e emitida nem apresentada no resumo de criterios do email.
+- Service recebe SEC-003 por senha antiga somente apos 3 anos; demais tipos
+  mantem PasswordAgeDays. O email apresenta os dois limites.
 - Cada regra de `CAD-001` a `CAD-006` possui teste correspondente.
 - Os unicos tipos reconhecidos sao `Service`, `Funcionario`, `Estagiario` e
   `Terceirizado`.
@@ -669,8 +669,9 @@ scripts-ps/modules/PSPanel.Email/PSPanel.Email.psm1
 - Contas `Service` sao identificadas pelo `employeeType`, nao pela presenca de
   SPN.
 - Contas `Service` sem SPN continuam classificadas como servico.
-- Contas `Service` nao sao cobradas por matricula, empresa, departamento, cargo
-  ou gestor.
+- Contas `Service` nao sao cobradas por matricula, empresa, departamento ou cargo.
+- Contas habilitadas `Service` sem Manager recebem somente `CAD-001` por essa ausencia;
+  referencia invalida recebe `CAD-002`. Description continua obrigatoria.
 - Contas `Funcionario`, `Estagiario` e `Terceirizado` recebem os campos
   obrigatorios correspondentes da matriz.
 - `Estagiario` e `Terceirizado` sem expiracao recebem `CAD-004`.
@@ -704,7 +705,7 @@ scripts-ps/modules/PSPanel.Email/PSPanel.Email.psm1
 5. Executar sem permissao de leitura e confirmar que nao e enviado estado
    satisfatorio.
 6. Criar ou usar contas de homologacao para provocar isoladamente cada regra
-   `SEC-001` a `SEC-010`.
+   `SEC-001` a `SEC-009`.
 7. Criar ou usar contas de homologacao para provocar isoladamente cada regra
    `CAD-001` a `CAD-006`.
 8. Validar conta nova sem logon dentro e fora da tolerancia de 15 dias.
@@ -723,16 +724,22 @@ scripts-ps/modules/PSPanel.Email/PSPanel.Email.psm1
 16. Confirmar que conta com SPN e tipo diferente de `Service` recebe `CAD-006`
     sem expor o valor do SPN.
 17. Confirmar que conta `Service` nao recebe ausencia de `employeeID`,
-    `Company`, `Department`, `Title` ou `Manager`.
-18. Confirmar que conta `Service` com senha antiga, senha sem expiracao ou
-    PasswordLastSet ausente recebe `SEC-010`, com ou sem SPN.
+    `Company`, `Department` ou `Title`. Manager nulo, vazio ou so com espacos
+    gera somente `CAD-001`; DN invalido gera `CAD-002`; DN valido nao gera
+    essas ocorrencias de responsavel. Description ausente ainda gera CAD-001.
+18. Confirmar que conta `Service` recebe `SEC-003` por idade somente com senha
+    anterior a referencia menos 3 anos, com ou sem SPN. Testar imediatamente
+    antes, no limite e depois, incluindo ano bissexto e PasswordAgeDays diferente
+    do padrao. PasswordLastSet ausente continua gerando evidencia de ausencia.
+    Demais tipos mantem PasswordAgeDays. Nenhuma conta ou resumo deve apresentar SEC-010.
 19. Validar os campos obrigatorios de `Funcionario`, `Estagiario` e
     `Terceirizado`, incluindo `Company` para terceirizados.
 20. Validar `Estagiario` e `Terceirizado` com e sem expiracao e confirmar
     `CAD-004` somente quando aplicavel.
 21. Confirmar que gestores habilitados e desabilitados com DN valido nao geram
     `CAD-002`; DN invalido gera `CAD-002` de severidade media, e gestor ausente
-    continua sujeito aos criterios de campos obrigatorios e responsavel ausente.
+    gera somente `CAD-001` por essa ausencia, em todos os tipos. Tipo ausente ou
+    invalido continua gerando `CAD-005`, com ou sem Manager preenchido.
 22. Criar duplicidades de email, UPN e matricula com variacoes de caixa e
     espacos; confirmar normalizacao e mascara.
 23. Inserir caracteres `&`, `<`, `>`, aspas e texto semelhante a HTML em
@@ -749,6 +756,56 @@ scripts-ps/modules/PSPanel.Email/PSPanel.Email.psm1
 Todos os testes de AD e SMTP devem ocorrer em ambiente autorizado, usando
 contas de homologacao. Nunca imprimir ou documentar valores reais de `.env` ou
 `database/email-settings.json`.
+
+## Validacao isolada realizada em 15/12/2026
+
+As alteracoes de senha e Manager foram validadas no PowerShell 7 com
+**300 verificacoes aprovadas**, usando somente dados ficticios e um harness
+temporario fora do repositorio. O harness extraiu por AST as funcoes e as
+etapas reais de classificacao, resolucao de gestores e avaliacao do script,
+sem executar seu bootstrap. Uma lista permitida restringiu os comandos dessas
+etapas, e Get-ADUser foi substituido por uma funcao local ficticia.
+
+Cobertura realizada:
+
+- Service: um segundo antes, exatamente no limite e um segundo depois de
+  referencia.AddYears(-3), incluindo referencia em 29/02 e limites que
+  atravessam ano bissexto. O alerta ocorre somente para senha anterior ao limite.
+- Service com e sem SPN, usando PasswordAgeDays de 1, 365 e 3650 dias,
+  confirmando que o limite fixo de 3 anos independe desse parametro.
+- Funcionario, Estagiario, Terceirizado e tipos ausente/invalido: idade da senha
+  um dia abaixo, igual e um dia acima de PasswordAgeDays, com limites de 30 e
+  365 dias.
+- PasswordLastSet nulo em todos esses tipos: SEC-003 com evidencia explicita
+  de data ausente ou senha nunca definida.
+- Manager nulo, vazio ou somente com espacos: CAD-001, sem CAD-002 adicional
+  nem duplicacao de ausencia de responsavel em CAD-005.
+- Manager com DN inexistente: CAD-002; DN valido, inclusive com variacao de
+  caixa ou usuario responsavel desabilitado: sem alerta de referencia invalida.
+  Foram realizadas 12 resolucoes ficticias de Manager, sem consulta ao AD.
+- CAD-005 permanece restrita ao tipo ausente ou invalido; Description e Manager
+  ausentes em Service sao consolidados em uma unica ocorrencia CAD-001.
+- Contas desabilitadas nao recebem ocorrencias na etapa avaliada; Service nao
+  recebe SEC-004 por senha sem expiracao.
+- SEC-010 ausente dos casos de senha Service e do HTML gerado em memoria.
+  O HTML apresenta os dois limites de senha e a exigencia de Description e
+  Manager para Service.
+
+Tambem aprovados: parser de sintaxe PowerShell, `node --check
+src/config/release.js` e `git diff --check`.
+
+Limites da validacao:
+
+- Nao houve consulta ao Active Directory, envio de emails, leitura de `.env`,
+  configuracao SMTP ou banco local. O HTML foi apenas gerado em memoria.
+- A repeticao do harness no Windows PowerShell 5.1 foi bloqueada pela politica
+  local de execucao. A politica nao foi alterada; a execucao dos casos nessa
+  versao permanece pendente.
+- A validacao integrada com AD/SMTP e os demais cenarios da task nao foram
+  executados nesta rodada. O harness temporario nao integra a suite `npm test`.
+
+As alteracoes desta task e este registro foram consolidados no release
+`v2026.12.15-082`.
 
 ## Validacao esperada na implementacao
 
@@ -790,6 +847,42 @@ funcionais sugeridos. Nao iniciar nem reutilizar servidor web na porta `3000`.
 ## Assinatura da LLM
 
 - Data: 2026-09-14 14:33:32 -03:00
+- Modelo: GPT-6
+- Versao: nao informado
+- Acao: atualizacao
+
+---
+
+## Assinatura da LLM
+
+- Data: 2026-09-16 10:57:31 -03:00
+- Modelo: GPT-6
+- Versao: nao informado
+- Acao: atualizacao
+
+---
+
+## Assinatura da LLM
+
+- Data: 2026-09-16 11:06:48 -03:00
+- Modelo: GPT-6
+- Versao: nao informado
+- Acao: atualizacao
+
+---
+
+## Assinatura da LLM
+
+- Data: 2026-09-16 11:25:33 -03:00
+- Modelo: GPT-6
+- Versao: nao informado
+- Acao: atualizacao
+
+---
+
+## Assinatura da LLM
+
+- Data: 2026-12-15 14:02:19 -03:00
 - Modelo: GPT-6
 - Versao: nao informado
 - Acao: atualizacao

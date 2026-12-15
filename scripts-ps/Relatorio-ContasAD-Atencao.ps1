@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Identifica contas do Active Directory que merecem atencao e envia um relatorio por email.
 
@@ -18,7 +18,7 @@
     Quantidade de dias sem logon para considerar uma conta privilegiada inativa.
 
 .PARAMETER PasswordAgeDays
-    Idade maxima da senha usada pelos criterios do relatorio.
+    Idade maxima da senha em dias para contas que nao sejam Service (padrao: 365). Contas Service usam um limite fixo de 3 anos.
 
 .PARAMETER NeverLoggedGraceDays
     Tolerancia, em dias desde a criacao, para contas que nunca realizaram logon.
@@ -324,18 +324,17 @@ function New-AttentionReportHtml {
     $criterionDescriptions = @{
         'SEC-001' = "Conta habilitada cujo &uacute;ltimo logon aproximado ocorreu h&aacute; mais de $InactiveThreshold dias."
         'SEC-002' = "Conta habilitada, criada h&aacute; mais de $NeverLoggedGraceThreshold dias, que ainda n&atilde;o possui registro de logon."
-        'SEC-003' = "Conta habilitada cuja senha foi alterada h&aacute; mais de $PasswordAgeThreshold dias ou que n&atilde;o possui PasswordLastSet v&aacute;lido."
+        'SEC-003' = "Conta habilitada cuja senha foi alterada h&aacute; mais de 3 anos para Service ou mais de $PasswordAgeThreshold dias para os demais tipos, ou que n&atilde;o possui PasswordLastSet v&aacute;lido."
         'SEC-004' = 'Conta habilitada, exceto Terceirizado e Service, com PasswordNeverExpires, permitindo que a senha nunca expire.'
         'SEC-005' = 'Conta habilitada com PasswordNotRequired, indicando que uma senha n&atilde;o &eacute; exigida.'
         'SEC-006' = 'Conta habilitada com a pr&eacute;-autentica&ccedil;&atilde;o Kerberos desabilitada.'
         'SEC-007' = 'Conta cuja data de expira&ccedil;&atilde;o j&aacute; passou, mas que permanece habilitada.'
         'SEC-008' = "Conta habilitada e privilegiada sem logon h&aacute; mais de $PrivilegedInactiveThreshold dias, ou sem qualquer logon depois da toler&acirc;ncia de $NeverLoggedGraceThreshold dias."
-        'SEC-010' = "Conta habilitada com employeeType Service cuja senha excede $PasswordAgeThreshold dias ou n&atilde;o possui PasswordLastSet v&aacute;lido, independentemente da presen&ccedil;a de SPN."
-        'CAD-001' = 'Conta habilitada com campos obrigat&oacute;rios ausentes conforme seu tipo. Service exige Description; Funcionario, Estagiario e contas sem tipo exigem Department, Title e Manager; Terceirizado exige Company e Manager.'
+        'CAD-001' = 'Conta habilitada com campos obrigat&oacute;rios ausentes conforme seu tipo. Service exige Description e Manager (pessoa respons&aacute;vel pela conta); Funcionario, Estagiario e contas sem tipo exigem Department, Title e Manager; Terceirizado exige Company e Manager.'
         'CAD-002' = 'Conta habilitada cujo atributo Manager aponta para uma refer&ecirc;ncia que n&atilde;o pode ser resolvida como usu&aacute;rio.'
         'CAD-003' = 'Conta envolvida em duplicidade de mail, UserPrincipalName ou employeeID, comparados sem diferenciar mai&uacute;sculas, min&uacute;sculas e espa&ccedil;os externos.'
         'CAD-004' = 'Conta habilitada com employeeType Estagiario ou Terceirizado, mas sem AccountExpirationDate.'
-        'CAD-005' = 'Conta habilitada com employeeType vazio ou diferente dos valores permitidos, ou sem respons&aacute;vel identific&aacute;vel conforme seu tipo.'
+        'CAD-005' = 'Conta habilitada com employeeType vazio ou diferente dos valores permitidos: Service, Funcionario, Estagiario e Terceirizado.'
         'CAD-006' = 'Conta que possui SPN, mas cujo employeeType n&atilde;o &eacute; Service. A aus&ecirc;ncia de SPN em uma conta Service n&atilde;o &eacute; considerada problema.'
     }
 
@@ -366,7 +365,7 @@ function New-AttentionReportHtml {
     }
     [void]$builder.Append('</div>')
 
-    [void]$builder.Append("<p style=""padding:12px;background:#eaf2f8;border:1px solid #9fb3c8;border-radius:4px;color:#243b53;line-height:1.6;""><strong>Limiares:</strong> inatividade comum: $InactiveThreshold dias; inatividade privilegiada: $PrivilegedInactiveThreshold dias; idade da senha: $PasswordAgeThreshold dias; toler&acirc;ncia sem primeiro logon: $NeverLoggedGraceThreshold dias.<br><strong>Tipos reconhecidos:</strong> Service, Funcionario, Estagiario e Terceirizado. Valores vazios ou diferentes s&atilde;o apresentados como Sem tipo definido.<br><strong>Observa&ccedil;&atilde;o:</strong> LastLogonDate deriva de um atributo replicado e representa uma data aproximada.</p>")
+    [void]$builder.Append("<p style=""padding:12px;background:#eaf2f8;border:1px solid #9fb3c8;border-radius:4px;color:#243b53;line-height:1.6;""><strong>Limiares:</strong> inatividade comum: $InactiveThreshold dias; inatividade privilegiada: $PrivilegedInactiveThreshold dias; idade da senha: 3 anos para Service e $PasswordAgeThreshold dias para os demais tipos; toler&acirc;ncia sem primeiro logon: $NeverLoggedGraceThreshold dias.<br><strong>Tipos reconhecidos:</strong> Service, Funcionario, Estagiario e Terceirizado. Valores vazios ou diferentes s&atilde;o apresentados como Sem tipo definido.<br><strong>Observa&ccedil;&atilde;o:</strong> LastLogonDate deriva de um atributo replicado e representa uma data aproximada.</p>")
 
     if ($accounts.Count -eq 0) {
         [void]$builder.Append('<p style="padding:14px;background:#ecfdf3;border:1px solid #86d7a2;border-radius:4px;color:#166534;font-weight:600;">Nenhuma conta apresentou os crit&eacute;rios de aten&ccedil;&atilde;o avaliados nesta execu&ccedil;&atilde;o.</p>')
@@ -713,7 +712,13 @@ try {
                 -RecommendedAction 'Confirmar se a conta foi entregue e ainda e necessaria; revisar o processo de provisionamento.'
         }
 
-        if ($isEnabled -and ($null -eq $passwordAge -or $passwordAge -gt $PasswordAgeDays)) {
+        $hasOldPassword = if ($account.IsService) {
+            $null -ne $passwordLastSet -and $passwordLastSet -lt $referenceTime.AddYears(-3)
+        }
+        else {
+            $null -ne $passwordAge -and $passwordAge -gt $PasswordAgeDays
+        }
+        if ($isEnabled -and ($null -eq $passwordAge -or $hasOldPassword)) {
             $passwordEvidence = if ($null -eq $passwordAge) {
                 'PasswordLastSet ausente ou senha nunca definida.'
             }
@@ -767,29 +772,16 @@ try {
             }
         }
 
-        if ($account.IsService -and ($null -eq $passwordAge -or $passwordAge -gt $PasswordAgeDays)) {
-            $serviceEvidence = "employeeType classificado como Service; $(@($user.ServicePrincipalName).Count) SPN(s); "
-            if ($null -eq $passwordAge) {
-                $serviceEvidence += 'PasswordLastSet ausente.'
-            }
-            else {
-                $serviceEvidence += "senha com $passwordAge dias."
-            }
-            Add-AccountFinding -Account $account -Code 'SEC-010' -Category 'Seguranca' -Severity 'Alta' `
-                -Evidence $serviceEvidence `
-                -RecommendedAction 'Revisar uso e privilegios e avaliar migracao controlada para gMSA.'
-        }
-
         if ($isEnabled) {
             $missingFields = [System.Collections.Generic.List[string]]::new()
             if (Test-IsBlank $user.Description) { $missingFields.Add('Description') }
+            if (Test-IsBlank $user.Manager) { $missingFields.Add('Manager') }
             if (-not $account.IsService) {
                 if ($account.AccountType -eq 'Terceirizado' -and (Test-IsBlank $user.Company)) { $missingFields.Add('Company') }
                 if ($account.AccountType -ne 'Terceirizado') {
                     if (Test-IsBlank $user.Department) { $missingFields.Add('Department') }
                     if (Test-IsBlank $user.Title) { $missingFields.Add('Title') }
                 }
-                if (Test-IsBlank $user.Manager) { $missingFields.Add('Manager') }
             }
             if ($missingFields.Count -gt 0) {
                 Add-AccountFinding -Account $account -Code 'CAD-001' -Category 'Cadastro' -Severity 'Media' `
@@ -803,7 +795,7 @@ try {
                 if ($null -eq $manager) {
                     Add-AccountFinding -Account $account -Code 'CAD-002' -Category 'Cadastro' -Severity 'Media' `
                         -Evidence 'O Distinguished Name informado em Manager nao foi resolvido como usuario.' `
-                        -RecommendedAction 'Corrigir a referencia de gestor no sistema de origem.'
+                        -RecommendedAction 'Corrigir a referencia de gestor ou pessoa responsavel pela conta de servico no sistema de origem.'
                 }
             }
 
@@ -820,18 +812,10 @@ try {
             elseif ($account.EmployeeTypeIssue -eq 'Invalido') {
                 $missingGovernance.Add("employeeType invalido '$($account.EmployeeType)'")
             }
-            if ($account.IsService) {
-                if (Test-IsBlank $user.Description) {
-                    $missingGovernance.Add('responsavel ou contexto em Description')
-                }
-            }
-            elseif (Test-IsBlank $user.Manager) {
-                $missingGovernance.Add('responsavel em Manager')
-            }
             if ($missingGovernance.Count -gt 0) {
                 Add-AccountFinding -Account $account -Code 'CAD-005' -Category 'Cadastro' -Severity 'Media' `
-                    -Evidence "Governanca incompleta: $($missingGovernance -join ', ')." `
-                    -RecommendedAction 'Registrar o tipo e o responsavel da conta no cadastro corporativo.'
+                    -Evidence "Tipo de conta ausente ou invalido: $($missingGovernance -join ', ')." `
+                    -RecommendedAction 'Registrar employeeType como Service, Funcionario, Estagiario ou Terceirizado no cadastro corporativo.'
             }
         }
 

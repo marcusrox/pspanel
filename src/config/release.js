@@ -1,3 +1,3 @@
 module.exports = {
-    version: 'v2026.09.14-078'
+    version: 'v2026.12.15-082'
 };
