@@ -24,13 +24,12 @@
     "express-session": "^1.18.1",
     "ldapts": "9.0.0",
     "markdown-it": "^15.0.0",
-    "nodemailer": "^10.6.7",
-    "sqlite3": "6.0.1"
-  },
-  "allowScripts": {
-    "sqlite3@6.0.1": true
+    "nodemailer": "^10.6.7"
   },
   "devDependencies": {
     "nodemon": "^3.1.10"
+  },
+  "engines": {
+    "node": ">=24.18.0 <25"
   }
 }

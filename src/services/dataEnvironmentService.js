@@ -563,16 +563,6 @@ async function collectHealth(sqliteConfiguration, physicalFiles, dbStatAvailable
     };
 }
 
-function readSqliteDriverVersion() {
-    try {
-        const manifestPath = path.join(PROJECT_ROOT, 'node_modules', 'sqlite3', 'package.json');
-        const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-        return typeof manifest.version === 'string' ? manifest.version : 'Indisponivel';
-    } catch (error) {
-        return 'Indisponivel';
-    }
-}
-
 async function collectDataEnvironment() {
     const collectedAt = new Date().toISOString();
     const [physicalFiles, sqliteConfiguration] = await Promise.all([
@@ -599,7 +589,7 @@ async function collectDataEnvironment() {
         technologies: [
             { name: 'Mecanismo', value: 'SQLite' },
             { name: 'Versao do engine', value: sqliteVersionRow ? sqliteVersionRow.version : 'Indisponivel' },
-            { name: 'Driver Node.js', value: `sqlite3 ${readSqliteDriverVersion()}` },
+            { name: 'Driver Node.js', value: `node:sqlite (Node.js ${process.version})` },
             { name: 'Tipo de persistencia', value: 'Banco local baseado em arquivo' },
             { name: 'Conexao central', value: 'src/database/connection.js' },
             { name: 'Schema e migracoes', value: 'src/database/schema.js' },

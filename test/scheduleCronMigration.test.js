@@ -1,44 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-const sqlite3 = require('sqlite3').verbose();
+const { createDatabase } = require('../test-support/sqliteFixture');
 const replaceScheduleIntervalWithCron = require('../src/database/migrations/replaceScheduleIntervalWithCron');
-
-function createDatabase() {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pspanel-cron-migration-'));
-    const file = path.join(directory, 'test.sqlite');
-    const connection = new sqlite3.Database(file);
-    const db = {
-        run(sql, params = []) {
-            return new Promise((resolve, reject) => {
-                connection.run(sql, params, function (error) {
-                    if (error) reject(error);
-                    else resolve({ lastID: this.lastID, changes: this.changes });
-                });
-            });
-        },
-        all(sql, params = []) {
-            return new Promise((resolve, reject) => {
-                connection.all(sql, params, (error, rows) => error ? reject(error) : resolve(rows));
-            });
-        },
-        get(sql, params = []) {
-            return new Promise((resolve, reject) => {
-                connection.get(sql, params, (error, row) => error ? reject(error) : resolve(row));
-            });
-        }
-    };
-
-    return {
-        db,
-        async close() {
-            await new Promise((resolve, reject) => connection.close((error) => error ? reject(error) : resolve()));
-            fs.rmSync(directory, { recursive: true, force: true });
-        }
-    };
-}
 
 async function createLegacySchema(db) {
     await db.run(`CREATE TABLE schedules (

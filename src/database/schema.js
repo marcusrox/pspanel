@@ -162,6 +162,11 @@ async function hasMigration(id) {
 async function applyMigration(migration) {
     await database.run('BEGIN IMMEDIATE');
     try {
+        // Outro processo pode ter aplicado a migration enquanto aguardavamos o lock.
+        if (await hasMigration(migration.id)) {
+            await database.run('COMMIT');
+            return;
+        }
         await migration.up(database);
         await database.run(
             'INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)',
