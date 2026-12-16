@@ -168,7 +168,6 @@
                         <tr>
                             <th>Ativo</th>
                             <th>Script</th>
-                            <th>Parâmetros</th>
                             <th>Próxima execução</th>
                             <th>Recorrência</th>
                             <th>Última execução</th>
@@ -184,8 +183,10 @@
                                         <%= s.enabled ? 'Sim' : 'Não' %>
                                     </span>
                                 </td>
-                                <td><%= s.script_name %></td>
-                                <td><%= s.parameters || '—' %></td>
+                                <td>
+                                    <%= s.script_name %>
+                                    <div style="font-size: 0.78rem; color: var(--text-secondary); overflow-wrap: anywhere;"><%= s.parameters || '—' %></div>
+                                </td>
                                 <td>
                                     <%= new Date(s.next_run_at).toLocaleString('pt-BR', { timeZone: s.schedule_timezone }) %>
                                     <% if (s.retry_attempt_count > 0) { %>
