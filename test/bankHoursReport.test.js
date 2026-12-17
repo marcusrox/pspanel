@@ -8,7 +8,7 @@ const { spawnSync } = require('node:child_process');
 // Segue a restricao dos testes de horas extras: nao contornar o bloqueio local
 // do Kaspersky a scripts temporarios. Execucao somente em ambiente autorizado.
 const enabled = process.env.PSPANEL_RUN_BANK_HOURS_TESTS === '1';
-const sourcePath = path.join(__dirname, '../scripts-ps/Relatorio-BancoHoras-USI.ps1');
+const sourcePath = path.join(__dirname, '../scripts-ps/Notificar-BancoHoras-Lotacao.ps1');
 
 test('banco de horas: periodos, limites, saldo negativo, HTML e envio individual', {
     skip: enabled ? false : 'PowerShell isolado depende de ambiente autorizado; bloqueio local do Kaspersky.'
@@ -34,7 +34,8 @@ foreach ($item in @(@(-61, 'Normal'), @(1499, 'Normal'), @(1500, 'Atenção'), @
 if ((Format-BankHoursMinutes -61) -ne '-01:01' -or (Format-BankHoursMinutes 1801) -ne '30:01') { throw 'Formatacao' }
 function Import-Module { [CmdletBinding()] param($Name) }
 function Get-BankHoursRecords {
-    param($Server, $Period)
+    param($Server, $Period, $Lotacao)
+    if ($Lotacao -ne '0123') { throw 'Lotacao nao chegou a consulta' }
     $balances = @(-61, 1499, 1500, 1800, 1801, [DBNull]::Value)
     foreach ($id in 0..5) {
         [pscustomobject]@{ Matricula = [string]$id; Nome = '<b>Pessoa</b>';
@@ -44,16 +45,23 @@ function Get-BankHoursRecords {
     }
 }
 function Send-PSPanelEmail {
-    [CmdletBinding()] param($To, $Subject, $Body, [switch]$BodyAsHtml)
-    if ($To -ne 'teste@example.com' -or $Subject -notlike '[[]TESTE[]]*' -or -not $BodyAsHtml) { throw 'Destinatario ou modo incorreto' }
+    [CmdletBinding()] param($To, $Subject, $Body, [switch]$BodyAsHtml, [string[]]$Cc = @())
+    if (-not $BodyAsHtml) { throw 'HTML nao habilitado' }
+    if ($testMode -and ($To -ne 'teste@example.com' -or $Subject -notlike '[[]TESTE[]]*' -or $Cc.Count -ne 0)) { throw 'Modo de teste incorreto' }
+    if ($Body -notlike '*LOTAÇÃO 0123*' -or $Subject -notlike '*Lotacao 0123*') { throw 'Lotacao ausente no email' }
+    if (-not $testMode) {
+        if ($Subject -like '*Consolidado*') {
+            if ($To -ne 'gestor@example.com' -or $Cc.Count -ne 0) { throw 'Gestor com copia ou destinatario incorreto' }
+        } elseif ($To -ne 'real@example.com' -or $Cc.Count -ne 2 -or $Cc[0] -ne 'chefia@example.com' -or $Cc[1] -ne 'acompanhamento@example.com') { throw 'Copia individual incorreta' }
+    }
     if ($Body -notlike '*&lt;b&gt;Pessoa&lt;/b&gt;*' -or $Body -notlike '*15/01/2027*') { throw 'HTML incorreto' }
     if ($Subject -like '*Consolidado*') {
         foreach ($text in @('Normal', 'Atenção', 'Alerta', '-01:01', '24:59', '25:00', '30:00', '30:01', 'Não enviado — situação Normal')) {
             if (-not $Body.Contains($text)) { throw 'Consolidado incompleto' }
         }
         if ($Body -match 'Sem dados|Indisponível|Não enviado — sem saldo inicial') { throw 'Saldo nulo no consolidado' }
-        if ($Body -notlike '*redirecionados*' -or $Body -notlike '*Colaboradores com saldo disponível: <strong>5</strong>*') { throw 'Consolidado de teste incorreto' }
-        $expected = if ($script:SimulateFailure) { 'Não enviado — falha no envio' } else { 'Enviado — redirecionado para teste' }
+        if (($testMode -and $Body -notlike '*redirecionados*') -or $Body -notlike '*Colaboradores com saldo disponível: <strong>5</strong>*') { throw 'Consolidado incorreto' }
+        $expected = if ($script:SimulateFailure) { 'Não enviado — falha no envio' } elseif ($testMode) { 'Enviado — redirecionado para teste' } else { 'Enviado' }
         if (-not $Body.Contains($expected)) { throw 'Resultado individual incorreto' }
         Write-Host 'CONSOLIDADO_SIMULADO'
         return
@@ -67,12 +75,13 @@ function Send-PSPanelEmail {
 `;
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pspanel-bank-hours-'));
     try {
-        const file = path.join(directory, 'Relatorio-BancoHoras-USI.ps1');
+        const file = path.join(directory, 'Notificar-BancoHoras-Lotacao.ps1');
         const content = source.replace(marker, '$script:SimulateFailure = $false\n' + scenario + '\n' + marker);
         fs.writeFileSync(file, '\uFEFF' + content);
-        const run = (extra = []) => spawnSync('powershell.exe', [
+        const run = (extra = [], testMode = true) => spawnSync('powershell.exe', [
             '-NoProfile', '-File', file, '-SqlServer', 'SQL-FICTICIO',
-            '-DataExecucao', '2027-01-01', '-EmailTeste', 'teste@example.com', ...extra
+            '-DataExecucao', '2027-01-01', ...(extra.includes('-Lotacao') ? [] : ['-Lotacao', '0123']), '-EmailGestor', 'gestor@example.com',
+            ...(testMode ? ['-EmailTeste', 'teste@example.com'] : []), ...extra
         ], { encoding: 'utf8', timeout: 20000 });
         const result = run();
         assert.equal(result.status, 0, result.stderr);
@@ -80,6 +89,24 @@ function Send-PSPanelEmail {
         assert.equal((result.stdout.match(/CONSOLIDADO_SIMULADO/g) || []).length, 1);
         assert.match(result.stdout, /sem saldo inicial: 1/);
         assert.match(result.stdout, /situacao Normal \(sem envio\): 2/);
+        for (const separator of [';', ',']) {
+            const cc = ['-EmailCopia', 'chefia@example.com' + separator + ' acompanhamento@example.com'];
+            for (const testMode of [true, false]) {
+                const copied = run(cc, testMode);
+                assert.equal(copied.status, 0, copied.stderr);
+                assert.equal((copied.stdout.match(/ENVIO_SIMULADO/g) || []).length, 3);
+                assert.equal((copied.stdout.match(/CONSOLIDADO_SIMULADO/g) || []).length, 1);
+            }
+        }
+        for (const args of [
+            ['-Lotacao', '12;3'], ['-Lotacao', '12345'],
+            ['-EmailCopia', 'chefia@example.com;invalido'], ['-EmailCopia', 'chefia@example.com;'],
+            ['-EmailCopia', 'chefia@example.com\nBcc:outro@example.com']
+        ]) {
+            const invalid = run(args);
+            assert.equal(invalid.status, 1);
+            assert.doesNotMatch(invalid.stdout, /ENVIO_SIMULADO|CONSOLIDADO_SIMULADO/);
+        }
         const preview = run(['-WhatIf']);
         assert.equal(preview.status, 0, preview.stderr);
         assert.doesNotMatch(preview.stdout, /ENVIO_SIMULADO/);

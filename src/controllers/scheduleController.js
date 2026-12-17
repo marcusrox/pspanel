@@ -165,7 +165,11 @@ function buildTimingValues(body) {
 exports.list = async (req, res) => {
     try {
         const retryPolicy = await loadScheduleRetryPolicy();
-        const schedules = (await Schedule.findAll()).map((schedule) => buildScheduleListItem(schedule, retryPolicy));
+        const schedules = (await Schedule.findAll()).map((schedule) => ({
+            ...buildScheduleListItem(schedule, retryPolicy),
+            script_missing: !isValidScriptName(schedule.script_name) ||
+                !fsSync.existsSync(path.join(process.cwd(), 'scripts-ps', schedule.script_name))
+        }));
         res.render('schedules', {
             user: req.session.user,
             schedules,
