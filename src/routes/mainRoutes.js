@@ -5,6 +5,8 @@ const { spawn } = require('child_process');
 const fs = require('fs').promises;
 const fsSync = require('fs');
 const History = require('../models/History');
+const scriptTrash = require('../services/scriptTrash');
+const { isAuthenticated } = require('../middleware/authMiddleware');
 const { getClientIp } = require('../services/requestAuditContext');
 const {
     getPowerShellExecutable,
@@ -178,6 +180,39 @@ router.get("/render-scripts", (req, res) => {
     
     res.send(options);
   }); 
+});
+
+router.get('/scripts/trash', isAuthenticated, async (req, res) => {
+    try {
+        const scripts = await scriptTrash.listTrashedScripts();
+        res.render('script-trash', { scripts, user: req.session.user, messages: res.locals.messages });
+    } catch (error) {
+        console.error('Erro ao listar lixeira de scripts:', error);
+        res.status(500).render('error', { message: 'Não foi possível carregar a lixeira.', error: {} });
+    }
+});
+
+router.post('/scripts/:scriptName/trash', isAuthenticated, async (req, res) => {
+    try {
+        await scriptTrash.moveToTrash(req.params.scriptName, {
+            findSchedules: name => require('../models/Schedule').findByScriptName(name)
+        });
+        res.json({ success: true });
+    } catch (error) {
+        if (!error.status) console.error('Erro ao mover script para a lixeira:', error);
+        res.status(error.status || 500).json({ error: error.status ? error.message : 'Não foi possível mover o script para a lixeira.' });
+    }
+});
+
+router.post('/scripts/:scriptName/restore', isAuthenticated, async (req, res) => {
+    try {
+        await scriptTrash.restoreScript(req.params.scriptName);
+        req.flash('success', 'Script restaurado e disponível para execução e agendamento.');
+    } catch (error) {
+        if (!error.status) console.error('Erro ao restaurar script:', error);
+        req.flash('error', error.status ? error.message : 'Não foi possível restaurar o script.');
+    }
+    res.redirect('/scripts/trash');
 });
 
 router.get('/scripts/:scriptName/source', async (req, res) => {
@@ -365,7 +400,9 @@ router.post("/run-script", async (req, res) => {
         if (executionSucceeded) {
             res.send(`<pre>${escapeHtml(output)}</pre><br />${escapeHtml(result)}`);
         } else {
-            res.send(`<pre>Erro: ${escapeHtml(error)}</pre><br />${escapeHtml(result)}`);
+            const failureOutput = [output, error ? `Erro: ${error}` : ''].filter(Boolean).join('\n')
+                || 'O processo terminou com falha sem fornecer detalhes na saída padrão ou de erro.';
+            res.send(`<pre>${escapeHtml(failureOutput)}</pre><br />${escapeHtml(result)}`);
         }
     });
 });

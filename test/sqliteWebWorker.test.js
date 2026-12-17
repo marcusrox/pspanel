@@ -28,8 +28,8 @@ test('aplicacao real: login, formularios, documentacao e dois workers concorrent
 
     for (let i = 0; i < 12; i++) {
         const result = await web.request('/schedules', {
-            script_name: 'Test-Simple.ps1', schedule_type: 'once', next_run_at: '2099-01-01T10:00',
-            'paramValues[Name]': `Fixture ${i}`
+            script_name: 'Notificar-HorasExtras-Lotacao.ps1', schedule_type: 'once', next_run_at: '2099-01-01T10:00',
+            'paramValues[Lotacao]': '2271'
         });
         assert.equal(result.location, '/schedules');
     }

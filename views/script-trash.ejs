@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="pt-BR" style="font-size: <%= typeof ui !== 'undefined' ? ui.fontScale : '100' %>%;">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lixeira de scripts - PS Panel</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <link rel="stylesheet" href="/styles.css">
+    <style>
+        .trash-panel { padding: 1.5rem; background: var(--bg-light); border-radius: 0.5rem; }
+        .trash-table { width: 100%; border-collapse: collapse; }
+        .trash-table th, .trash-table td { padding: 0.75rem; text-align: left; border-bottom: 1px solid var(--border-color); }
+        .trash-table td:first-child { overflow-wrap: anywhere; }
+        .trash-table td:last-child { width: 1%; white-space: nowrap; }
+        .trash-table form { margin: 0; }
+        .trash-empty { padding: 1rem 0; color: var(--text-secondary); }
+    </style>
+</head>
+<body>
+    <%- include('partials/sidebar', { activeMenu: 'scripts', user: user }) %>
+    <main class="main-content">
+        <header class="top-header">
+            <div class="header-title">
+                <h1>Lixeira de scripts</h1>
+                <p>Restaure um script para disponibilizá-lo novamente para execução e agendamento.</p>
+            </div>
+            <a href="/" class="secondary-btn"><i class="fas fa-arrow-left" aria-hidden="true"></i> Voltar aos scripts</a>
+        </header>
+        <div class="content-wrapper">
+            <% ['error', 'success'].forEach(function (type) { %>
+                <% if (messages && messages[type]) { messages[type].forEach(function (message) { %>
+                    <div class="alert alert-<%= type === 'error' ? 'danger' : 'success' %>" role="status"><%= message %></div>
+                <% }); } %>
+            <% }); %>
+            <section class="trash-panel" aria-label="Scripts na lixeira">
+                <% if (!scripts.length) { %>
+                    <p class="trash-empty">A lixeira está vazia.</p>
+                <% } else { %>
+                    <table class="trash-table">
+                        <thead><tr><th scope="col">Script</th><th scope="col">Ação</th></tr></thead>
+                        <tbody>
+                            <% scripts.forEach(function (name) { %>
+                                <tr>
+                                    <td><%= name %></td>
+                                    <td>
+                                        <form method="POST" action="/scripts/<%= encodeURIComponent(name) %>/restore">
+                                            <button type="submit" class="secondary-btn" aria-label="Restaurar <%= name %>">
+                                                <i class="fas fa-trash-restore" aria-hidden="true"></i> Restaurar
+                                            </button>
+                                        </form>
+                                    </td>
+                                </tr>
+                            <% }); %>
+                        </tbody>
+                    </table>
+                <% } %>
+            </section>
+        </div>
+    </main>
+</body>
+</html>

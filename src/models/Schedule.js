@@ -156,6 +156,11 @@ class Schedule {
         return database.all(`SELECT * FROM schedules ORDER BY enabled DESC, next_run_at ASC`);
     }
 
+    static async findByScriptName(scriptName) {
+        await Schedule.initialize();
+        return database.all('SELECT id, enabled FROM schedules WHERE script_name = ? COLLATE NOCASE', [scriptName]);
+    }
+
     static async findById(id) {
         await Schedule.initialize();
         return database.get(`SELECT * FROM schedules WHERE id = ?`, [id]);

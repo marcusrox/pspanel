@@ -2,9 +2,9 @@
 
 <#
 .SYNOPSIS
-    Notifica colaboradores da USI que ultrapassaram duas horas extras no dia de referencia.
+    Notifica colaboradores da lotacao informada que ultrapassaram duas horas extras no dia de referencia.
 .DESCRIPTION
-    Consulta somente registros HE da empresa 100 e lotacao 2271 no BD_Financas,
+    Consulta somente registros HE da empresa 100 e da lotacao informada no BD_Financas,
     excluindo sabados e domingos. Soma os registros de cada matricula por dia.
     Envia um email individual somente quando o total do dia de referencia excede
     120 minutos, incluindo o historico de excessos entre referencia.AddMonths(-12)
@@ -20,14 +20,24 @@
 .PARAMETER EmailTeste
     Endereco alternativo unico e opcional. Substitui todos os destinatarios reais,
     sem copia, e acrescenta TESTE ao assunto. Continua gerando um email por pessoa.
+.PARAMETER Lotacao
+    Numero opcional da lotacao em FUNCIONA.FUSIGLA, com 1 a 4 digitos.
+    Padrao: 2271 (USI). Mantem zeros a esquerda quando informados.
+.PARAMETER EmailCopia
+    Enderecos opcionais para receber copia (CC) de cada aviso individual.
+    Separe varios emails por ponto e virgula (;) ou virgula (,).
+    Padrao: sem copia. Vazio equivale a nao informar. Ignorado no envio quando
+    EmailTeste estiver informado, mantendo as mensagens restritas ao teste.
 .PARAMETER WhatIf
     Consulta e avalia os dados, mas nao importa o modulo de email nem envia mensagens.
 .PARAMETER Confirm
     Solicita confirmacao antes dos envios, conforme o comportamento de ShouldProcess.
 .EXAMPLE
-    .\Notificar-HorasExtras-USI.ps1 -SqlServer 'SQL-EXEMPLO' -WhatIf
+    .\Notificar-HorasExtras-Lotacao.ps1 -SqlServer 'SQL-EXEMPLO' -WhatIf
 .EXAMPLE
-    .\Notificar-HorasExtras-USI.ps1 -SqlServer 'SQL-EXEMPLO' -DataReferencia '2026-12-14' -EmailTeste 'teste@example.com'
+    .\Notificar-HorasExtras-Lotacao.ps1 -SqlServer 'SQL-EXEMPLO' -Lotacao '1234' -DataReferencia '2026-12-14' -EmailTeste 'teste@example.com'
+.EXAMPLE
+    .\Notificar-HorasExtras-Lotacao.ps1 -Lotacao '1234' -EmailCopia 'gestor@example.com;chefia@example.com'
 .INPUTS
     Nenhum.
 .OUTPUTS
@@ -42,6 +52,8 @@
     pode reenviar avisos, pois nao ha armazenamento de controle de envios.
     Os dias historicos refletem a lotacao atual em FUNCIONA, sem reconstruir
     transferencias de lotacao. Duracoes invalidas interrompem antes dos envios.
+    Falhas informam etapa, tipo de excecao, categoria e linha, sem publicar
+    mensagens internas de SQL/SMTP, credenciais ou dados dos destinatarios.
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
@@ -53,7 +65,13 @@ param(
     [string]$DataReferencia = (Get-Date).Date.AddDays(-1).ToString('yyyy-MM-dd'),
 
     [Parameter(Mandatory = $false)]
-    [string]$EmailTeste
+    [string]$EmailTeste,
+
+    [Parameter(Mandatory = $false)]
+    [string]$Lotacao = '2271',
+
+    [Parameter(Mandatory = $false)]
+    [string]$EmailCopia
 )
 
 Set-StrictMode -Version 2.0
@@ -62,6 +80,13 @@ $ErrorActionPreference = 'Stop'
 function ConvertTo-HtmlEncodedText {
     param([AllowNull()][object]$Value)
     return [System.Net.WebUtility]::HtmlEncode([string]$Value)
+}
+
+function Get-SafeOvertimeErrorDiagnostic {
+    param([System.Management.Automation.ErrorRecord]$Record)
+    return ('tipo: {0}; categoria: {1}; linha: {2}' -f
+        $Record.Exception.GetType().Name, $Record.CategoryInfo.Category,
+        $Record.InvocationInfo.ScriptLineNumber)
 }
 
 function ConvertTo-ReferenceDate {
@@ -100,7 +125,8 @@ function Format-OvertimeMinutes {
 }
 
 function New-OvertimeSqlCommand {
-    param([System.Data.SqlClient.SqlConnection]$Connection, [datetime]$ReferenceDate)
+    param([System.Data.SqlClient.SqlConnection]$Connection, [datetime]$ReferenceDate,
+        [ValidatePattern('\A[0-9]{1,4}\z')][string]$Lotacao = '2271')
     $command = $Connection.CreateCommand()
     try {
         $command.CommandTimeout = 60
@@ -121,7 +147,7 @@ ORDER BY F.FUMATFUNC, C.CDDATA;
         [void]$command.Parameters.Add('@Empresa', [System.Data.SqlDbType]::VarChar, 3)
         $command.Parameters['@Empresa'].Value = '100'
         [void]$command.Parameters.Add('@Lotacao', [System.Data.SqlDbType]::VarChar, 4)
-        $command.Parameters['@Lotacao'].Value = '2271'
+        $command.Parameters['@Lotacao'].Value = $Lotacao
         [void]$command.Parameters.Add('@Tipo', [System.Data.SqlDbType]::VarChar, 2)
         $command.Parameters['@Tipo'].Value = 'HE'
         [void]$command.Parameters.Add('@InicioHistorico', [System.Data.SqlDbType]::Date)
@@ -134,7 +160,7 @@ ORDER BY F.FUMATFUNC, C.CDDATA;
 }
 
 function Get-OvertimeRecords {
-    param([string]$Server, [datetime]$ReferenceDate)
+    param([string]$Server, [datetime]$ReferenceDate, [string]$Lotacao = '2271')
     $builder = New-Object System.Data.SqlClient.SqlConnectionStringBuilder
     $builder['Data Source'] = $Server
     $builder['Initial Catalog'] = 'BD_Financas'
@@ -142,14 +168,14 @@ function Get-OvertimeRecords {
     $builder['Connect Timeout'] = 15
     $builder['Encrypt'] = $true
     $builder['TrustServerCertificate'] = $true
-    $builder['Application Name'] = 'PS Panel - Horas extras USI'
+    $builder['Application Name'] = 'PS Panel - Horas extras por lotacao'
     $connection = New-Object System.Data.SqlClient.SqlConnection
     $command = $null
     $reader = $null
     $records = [System.Collections.Generic.List[object]]::new()
     try {
         $connection.ConnectionString = $builder.ConnectionString
-        $command = New-OvertimeSqlCommand -Connection $connection -ReferenceDate $ReferenceDate
+        $command = New-OvertimeSqlCommand -Connection $connection -ReferenceDate $ReferenceDate -Lotacao $Lotacao
         $connection.Open()
         $reader = $command.ExecuteReader()
         while ($reader.Read()) {
@@ -222,12 +248,12 @@ function Get-OvertimeNotifications {
 }
 
 function New-OvertimeEmailHtml {
-    param([object]$Notification, [datetime]$ReferenceDate, [bool]$TestMode)
+    param([object]$Notification, [datetime]$ReferenceDate, [bool]$TestMode, [string]$Lotacao = '2271')
     $historyRows = for ($index = 0; $index -lt $Notification.Historico.Count; $index++) {
         $day = $Notification.Historico[$index]
         $background = if ($day.Data.Date -eq $ReferenceDate.Date) { '#eff6ff' } elseif ($index % 2 -eq 0) { '#ffffff' } else { '#f8fafc' }
         $referenceLabel = if ($day.Data.Date -eq $ReferenceDate.Date) { ' <span style="font-size:11px;color:#1d4ed8;">&bull; Referência</span>' } else { '' }
-        '<tr style="background:{0};"><td style="padding:12px 16px;border-bottom:1px solid #e2e8f0;">{1}{2}</td><td align="right" style="padding:12px 16px;border-bottom:1px solid #e2e8f0;font-weight:600;">{3}</td><td align="right" style="padding:12px 16px;border-bottom:1px solid #e2e8f0;color:#b45309;">{4}</td></tr>' -f $background, (ConvertTo-HtmlEncodedText $day.Data.ToString('dd/MM/yyyy')), $referenceLabel, (ConvertTo-HtmlEncodedText (Format-OvertimeMinutes $day.Minutos)), (ConvertTo-HtmlEncodedText (Format-OvertimeMinutes ($day.Minutos - 120)))
+        '<tr style="background:{0};"><td style="padding:12px 16px;border-bottom:1px solid #e2e8f0;">{1}{2}</td><td align="right" style="padding:12px 16px;border-bottom:1px solid #e2e8f0;font-weight:600;">{3}</td></tr>' -f $background, (ConvertTo-HtmlEncodedText $day.Data.ToString('dd/MM/yyyy')), $referenceLabel, (ConvertTo-HtmlEncodedText (Format-OvertimeMinutes $day.Minutos))
     }
     $testNotice = if ($TestMode) {
         '<tr><td style="padding:14px 28px;background:#fef3c7;color:#92400e;font-size:13px;"><strong>Modo de teste.</strong> Esta mensagem foi redirecionada ao email alternativo.</td></tr>'
@@ -240,7 +266,7 @@ function New-OvertimeEmailHtml {
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f1f5f9;"><tr><td align="center" style="padding:28px 12px;">
 <table role="presentation" width="680" cellpadding="0" cellspacing="0" style="width:100%;max-width:680px;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
 <tr><td style="padding:28px;background:#0f172a;border-top:5px solid #22d3ee;">
-<p style="margin:0 0 16px;color:#67e8f9;font-size:12px;letter-spacing:2px;font-weight:700;">PS PANEL &nbsp; / &nbsp; USI</p>
+<p style="margin:0 0 16px;color:#67e8f9;font-size:12px;letter-spacing:2px;font-weight:700;">PS PANEL &nbsp; / &nbsp; LOTAÇÃO $(ConvertTo-HtmlEncodedText $Lotacao)</p>
 <h1 style="margin:0;color:#ffffff;font-size:26px;line-height:1.3;font-weight:700;">Atenção às horas extras</h1>
 <p style="margin:10px 0 0;color:#cbd5e1;font-size:14px;line-height:1.6;">Acompanhamento da jornada &bull; $(ConvertTo-HtmlEncodedText $ReferenceDate.ToString('dd/MM/yyyy'))</p>
 </td></tr>
@@ -252,14 +278,15 @@ Matrícula: <strong>$(ConvertTo-HtmlEncodedText $Notification.Matricula)</strong
 </td></tr>
 <tr><td style="padding:0 28px 24px;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">
-<tr><td width="34%" style="padding:18px 12px;border-right:1px solid #e2e8f0;vertical-align:top;"><p style="margin:0 0 8px;font-size:11px;color:#64748b;">DATA DE REFERÊNCIA</p><p style="margin:0;font-size:16px;font-weight:700;color:#0f172a;">$(ConvertTo-HtmlEncodedText $ReferenceDate.ToString('dd/MM/yyyy'))</p></td>
-<td width="33%" style="padding:18px 12px;border-right:1px solid #e2e8f0;vertical-align:top;"><p style="margin:0 0 8px;font-size:11px;color:#64748b;">TOTAL DE HORAS EXTRAS</p><p style="margin:0;font-size:26px;font-weight:700;color:#0f172a;">$(ConvertTo-HtmlEncodedText (Format-OvertimeMinutes $Notification.MinutosReferencia))</p></td>
-<td width="33%" style="padding:18px 12px;vertical-align:top;"><p style="margin:0 0 8px;font-size:11px;color:#92400e;">ALÉM DE 2:00</p><p style="margin:0;font-size:26px;font-weight:700;color:#b45309;">$(ConvertTo-HtmlEncodedText (Format-OvertimeMinutes ($Notification.MinutosReferencia - 120)))</p></td></tr>
+<tr><td width="50%" style="padding:18px 12px;border-right:1px solid #e2e8f0;vertical-align:top;"><p style="margin:0 0 8px;font-size:11px;color:#64748b;">DATA DE REFERÊNCIA</p><p style="margin:0;font-size:16px;font-weight:700;color:#0f172a;">$(ConvertTo-HtmlEncodedText $ReferenceDate.ToString('dd/MM/yyyy'))</p></td>
+<td width="50%" style="padding:18px 12px;vertical-align:top;"><p style="margin:0 0 8px;font-size:11px;color:#64748b;">TOTAL DE HORAS EXTRAS</p><p style="margin:0;font-size:26px;font-weight:700;color:#0f172a;">$(ConvertTo-HtmlEncodedText (Format-OvertimeMinutes $Notification.MinutosReferencia))</p></td>
+</tr>
 </table>
 </td></tr>
 <tr><td style="padding:0 28px 26px;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding:18px 20px;background:#fffbeb;border-left:4px solid #f59e0b;">
 <h2 style="margin:0 0 8px;color:#92400e;font-size:16px;">O que você precisa fazer</h2>
+<p style="margin:0 0 10px;font-size:14px;line-height:1.8;color:#78350f;">Conforme apontado pela auditoria, as horas extras devem respeitar o limite de <strong>2 horas diárias</strong>, previsto no art. 59 da CLT e no MGP. A extensão da jornada deve ser previamente acordada com a chefia e o gestor, que devem acompanhar o saldo e o prazo de compensação.</p>
 <p style="margin:0;font-size:14px;line-height:1.8;color:#78350f;">Por favor, justifique ao seu gestor o motivo pelo qual realizou essa quantidade de horas extras.</p>
 <p style="margin:10px 0 0;font-size:14px;line-height:1.8;color:#78350f;">Caso a realização dessas horas já tenha sido alinhada com o gestor, <strong>desconsidere este aviso</strong>.</p>
 </td></tr></table>
@@ -271,7 +298,7 @@ $(ConvertTo-HtmlEncodedText $ReferenceDate.AddMonths(-12).ToString('dd/MM/yyyy')
 </td></tr>
 <tr><td style="padding:0 28px 24px;">
 <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border:1px solid #e2e8f0;font-size:13px;">
-<thead><tr style="background:#f1f5f9;color:#475569;"><th align="left" style="padding:12px 16px;font-weight:600;">Dia</th><th align="right" style="padding:12px 16px;font-weight:600;">Total HE (h:mm)</th><th align="right" style="padding:12px 16px;font-weight:600;">Além de 2:00</th></tr></thead>
+<thead><tr style="background:#f1f5f9;color:#475569;"><th align="left" style="padding:12px 16px;font-weight:600;">Dia</th><th align="right" style="padding:12px 16px;font-weight:600;">Total HE (h:mm)</th></tr></thead>
 <tbody>$($historyRows -join '')</tbody>
 </table>
 <p style="margin:12px 0 0;font-size:12px;color:#64748b;line-height:1.7;">O histórico inclui a data de referência e considera somente dias úteis, com os registros de HE somados por dia. Totais iguais a 2:00 não geram aviso.</p>
@@ -289,26 +316,44 @@ Servidor: <strong>$(ConvertTo-HtmlEncodedText ([System.Environment]::MachineName
 }
 
 $stage = 'validacao dos parametros'
+$attempted = 0
+$sent = 0
+$failed = 0
 try {
     if ([string]::IsNullOrWhiteSpace($SqlServer) -or $SqlServer.Length -gt 255 -or $SqlServer -match '[\x00-\x1f\x7f]') {
         throw 'SqlServer invalido.'
     }
+    if ($Lotacao -cnotmatch '\A[0-9]{1,4}\z') {
+        throw 'Lotacao deve conter de 1 a 4 digitos.'
+    }
     $referenceDate = ConvertTo-ReferenceDate $DataReferencia
     $testMode = $PSBoundParameters.ContainsKey('EmailTeste')
     if ($testMode) { Test-SingleEmailAddress $EmailTeste }
+    $hasEmailCopia = -not [string]::IsNullOrEmpty($EmailCopia)
+    $copyRecipients = @()
+    if ($hasEmailCopia) {
+        if ($EmailCopia -match '[\x00-\x1f\x7f]') {
+            throw 'EmailCopia nao aceita caracteres de controle.'
+        }
+        $copyRecipients = @($EmailCopia -split '[;,]' | ForEach-Object {
+            $address = $_.Trim()
+            Test-SingleEmailAddress $address
+            $address
+        })
+    }
     $stage = 'consulta SQL de horas extras'
-    $records = @(Get-OvertimeRecords -Server $SqlServer -ReferenceDate $referenceDate)
+    $records = @(Get-OvertimeRecords -Server $SqlServer -ReferenceDate $referenceDate -Lotacao $Lotacao)
     $stage = 'avaliacao das horas extras e destinatarios'
     $diagnostics = $null
     $notifications = @(Get-OvertimeNotifications -Records $records -ReferenceDate $referenceDate -Diagnostics ([ref]$diagnostics))
-    Write-Host "Origem SQL: $SqlServer / BD_Financas; empresa: 100; lotacao: 2271; tipo: HE."
+    Write-Host "Origem SQL: $SqlServer / BD_Financas; empresa: 100; lotacao: $Lotacao; tipo: HE."
     Write-Host "Coleta: registros HE no periodo: $($diagnostics.RegistrosPeriodo); na referencia: $($diagnostics.RegistrosReferencia); colaboradores com HE no dia: $($diagnostics.ColaboradoresReferencia)."
     Write-Host "Totais diarios: abaixo de 2:00: $($diagnostics.AbaixoLimite); exatamente 2:00: $($diagnostics.ExatamenteNoLimite); acima de 2:00: $($diagnostics.AcimaLimite); maior total: $(Format-OvertimeMinutes $diagnostics.MaiorTotalMinutos)."
     if ($referenceDate.DayOfWeek -in @([DayOfWeek]::Saturday, [DayOfWeek]::Sunday)) {
         Write-Host 'A referencia e sabado ou domingo; esses dias sao excluidos da avaliacao.'
     }
     elseif ($diagnostics.RegistrosReferencia -eq 0) {
-        Write-Host 'Nenhum registro HE da empresa 100/USI 2271 foi retornado para a referencia. Confira a instancia, o banco e a data usados na consulta de comparacao.'
+        Write-Host "Nenhum registro HE da empresa 100/lotacao $Lotacao foi retornado para a referencia. Confira a instancia, o banco e a data usados na consulta de comparacao."
     }
     elseif ($notifications.Count -eq 0) {
         Write-Host 'Foram encontrados registros HE, mas nenhum total diario ultrapassou 2:00. Totais iguais a 2:00 nao geram aviso.'
@@ -318,33 +363,45 @@ try {
         $recipient = if ($testMode) { $EmailTeste } else { $notification.Email }
         Test-SingleEmailAddress $recipient
     }
-    $sent = 0
-    $failed = 0
     $emailModuleLoaded = $false
     foreach ($notification in $notifications) {
         # Nao coloca nome, matricula ou email nos logs, inclusive em WhatIf.
-        if (-not $PSCmdlet.ShouldProcess('colaborador da USI', 'Enviar aviso individual de horas extras')) { continue }
+        if (-not $PSCmdlet.ShouldProcess("colaborador da lotacao $Lotacao", 'Enviar aviso individual de horas extras')) { continue }
+        $attempted++
         $stage = 'carregamento do modulo PSPanel.Email'
         if (-not $emailModuleLoaded) {
             Import-Module (Join-Path $PSScriptRoot 'modules/PSPanel.Email/PSPanel.Email.psm1') -ErrorAction Stop
             $emailModuleLoaded = $true
         }
-        $stage = 'envio de avisos individuais'
+        $stage = 'montagem do email individual'
         $recipient = if ($testMode) { $EmailTeste } else { $notification.Email }
-        $subject = '[PSPanel] Horas extras USI - ' + $referenceDate.ToString('dd/MM/yyyy')
+        $subject = 'Atenção às horas extras - ' + $referenceDate.ToString('dd/MM/yyyy')
         if ($testMode) { $subject = '[TESTE] ' + $subject }
-        $body = New-OvertimeEmailHtml -Notification $notification -ReferenceDate $referenceDate -TestMode $testMode
+        $body = New-OvertimeEmailHtml -Notification $notification -ReferenceDate $referenceDate -TestMode $testMode -Lotacao $Lotacao
+        $stage = 'preparacao dos parametros de envio'
+        $emailParameters = @{
+            To = $recipient
+            Subject = $subject
+            Body = $body
+            BodyAsHtml = $true
+        }
+        if ($hasEmailCopia -and -not $testMode) { $emailParameters.Cc = $copyRecipients }
+        $stage = 'envio de avisos individuais'
         try {
-            Send-PSPanelEmail -To $recipient -Subject $subject -Body $body -BodyAsHtml -ErrorAction Stop
+            Send-PSPanelEmail @emailParameters -ErrorAction Stop
             $sent++
         }
-        catch { $failed++ }
+        catch {
+            $failed++
+            Write-Warning "Falha no envio do aviso ${attempted}: $(Get-SafeOvertimeErrorDiagnostic $_)."
+        }
     }
     Write-Host "Referencia: $($referenceDate.ToString('yyyy-MM-dd')); colaboradores com excesso: $($notifications.Count); enviados: $sent; falhas: $failed."
     if ($failed -gt 0) { throw 'Um ou mais avisos nao foram enviados.' }
 }
 catch {
     # Nao publica erros do SQL/SMTP, que podem conter dados corporativos ou segredos.
-    Write-Error "Falha na etapa: $stage. Verifique parametros, dados e conectividade em ambiente autorizado." -ErrorAction Continue
+    Write-Host "Resumo parcial: avisos iniciados: $attempted; enviados: $sent; falhas de envio: $failed."
+    Write-Error "Falha na etapa: $stage; $(Get-SafeOvertimeErrorDiagnostic $_). Verifique parametros, dados e conectividade em ambiente autorizado." -ErrorAction Continue
     exit 1
 }

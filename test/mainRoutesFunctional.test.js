@@ -160,6 +160,46 @@ test('execucao manual simulada registra erro sem iniciar processo real', async (
     assert.ok(response.body.includes('Falha &lt;interna&gt;'));
 });
 
+test('execucao manual com falha preserva stdout e stderr na resposta sem executar processos reais', async (t) => {
+    const cases = [
+        { name: 'codigo 1 com diagnostico somente em stdout', code: 1, stdout: '[ERRO] SMTP <indisponivel>', stderr: '' },
+        { name: 'codigo 1 com stdout e stderr', code: 1, stdout: 'Etapa <SMTP>', stderr: 'Falha <interna>' },
+        { name: 'codigo 0 com stderr continua sendo falha', code: 0, stdout: 'Etapa <SMTP>', stderr: 'Falha <interna>' },
+        { name: 'codigo 1 sem saida apresenta orientacao', code: 1, stdout: '', stderr: '' }
+    ];
+    for (const scenario of cases) {
+        await t.test(scenario.name, async (t) => {
+            const historyCalls = [];
+            t.after(patchObject(console, { log: () => {}, error: () => {} }));
+            const router = loadMainRouter(t, {
+                history: {
+                    addEntry: async () => 23,
+                    updateEntry: async (...args) => { historyCalls.push(args); return 1; }
+                },
+                spawn: () => createFakeProcess(scenario)
+            });
+            const response = createResponse();
+            await getRouteHandler(router, 'post', '/run-script')(
+                createRequest({ body: { script: 'Monitorar-Email-PSPanel.ps1', params: '' } }), response
+            );
+            await response.done;
+            assert.equal(historyCalls[0][2], 'error');
+            assert.ok(response.body.includes(`executado com código ${scenario.code}`));
+            if (scenario.stdout) {
+                assert.ok(response.body.includes(scenario.stdout.replace(/</g, '&lt;').replace(/>/g, '&gt;')));
+                assert.equal(response.body.includes(scenario.stdout), false);
+            }
+            if (scenario.stderr) {
+                assert.ok(response.body.includes('Erro: Falha &lt;interna&gt;'));
+                assert.equal(response.body.includes('<interna>'), false);
+            }
+            if (!scenario.stdout && !scenario.stderr) {
+                assert.ok(response.body.includes('sem fornecer detalhes'));
+            }
+        });
+    }
+});
+
 test('execucao manual rejeita nome invalido antes de historico e executor', async (t) => {
     let historyCalled = false;
     let spawnCalled = false;

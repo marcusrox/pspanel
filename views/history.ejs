@@ -228,7 +228,6 @@
                 <thead>
                     <tr>
                         <th>Script</th>
-                        <th>Parâmetros</th>
                         <th>Usuário</th>
                         <th>Data/Hora</th>
                         <th>Status</th>
@@ -239,8 +238,10 @@
                     <% if (history.length) { %>
                         <% history.forEach(entry => { %>
                         <tr>
-                            <td><%= entry.script_name %></td>
-                            <td><%= entry.parameters %></td>
+                            <td>
+                                <%= entry.script_name %>
+                                <div style="font-size: 0.78rem; color: var(--text-secondary); overflow-wrap: anywhere;"><%= entry.parameters || '—' %></div>
+                            </td>
                             <td><%= entry.username %></td>
                             <td><%= entry.formatted_start_time %></td>
                             <td>
@@ -262,7 +263,7 @@
                         <% }); %>
                     <% } else { %>
                         <tr class="empty-history-row">
-                            <td colspan="6">Nenhum registro encontrado.</td>
+                            <td colspan="5">Nenhum registro encontrado.</td>
                         </tr>
                     <% } %>
                 </tbody>

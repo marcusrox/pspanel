@@ -15,14 +15,14 @@ const available = enabled && spawnSync(executable, ['-NoProfile', '-Command', '$
 const skipReason = !enabled
     ? 'Testes PowerShell isolados dependem de ambiente autorizado; bloqueados pelo Kaspersky neste host.'
     : (!available ? 'PowerShell 7 indisponivel.' : false);
-const sourcePath = path.join(__dirname, '../scripts-ps/Notificar-HorasExtras-USI.ps1');
+const sourcePath = path.join(__dirname, '../scripts-ps/Notificar-HorasExtras-Lotacao.ps1');
 const original = fs.readFileSync(sourcePath, 'utf8').replace(/^\uFEFF/, '');
 const marker = "$stage = 'validacao dos parametros'";
 
 function runScript(content, args = []) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pspanel-overtime-test-'));
     try {
-        const file = path.join(directory, 'Notificar-HorasExtras-USI.ps1');
+        const file = path.join(directory, 'Notificar-HorasExtras-Lotacao.ps1');
         // BOM permite que o mesmo arquivo de teste seja interpretado pelo PowerShell 5.1.
         fs.writeFileSync(file, '\uFEFF' + content);
         return spawnSync(executable, ['-NoProfile', '-File', file, ...args], {
@@ -39,8 +39,9 @@ function runScenario(scenario, args = ['-DataReferencia', '2026-12-15']) {
 $script:Scenario = '${scenario}'
 function Import-Module { [CmdletBinding()] param($Name) Write-Host 'MODULO_SIMULADO' }
 function Get-OvertimeRecords {
-    param($Server, $ReferenceDate)
+    param($Server, $ReferenceDate, $Lotacao)
     Write-Host ('SQL_SIMULADO:' + $ReferenceDate.ToString('yyyy-MM-dd'))
+    Write-Host ('LOTACAO_SIMULADA:' + $Lotacao)
     if ($script:Scenario -eq 'sql-error') { throw 'segredo-ficticio de conexao' }
     if ($script:Scenario -eq 'empty') { return }
     function Row($id, $date, $hours) {
@@ -64,10 +65,16 @@ function Get-OvertimeRecords {
     return $rows
 }
 function Send-PSPanelEmail {
-    [CmdletBinding()] param($To, $Subject, $Body, [switch]$BodyAsHtml)
+    [CmdletBinding()] param($To, $Subject, $Body, [switch]$BodyAsHtml, [string[]]$Cc = @())
     if ($script:Scenario -eq 'smtp-error' -and $To -eq 'a@example.com') { throw 'segredo-ficticio SMTP' }
     if (-not $BodyAsHtml) { throw 'HTML nao habilitado' }
-    Write-Host ('EMAIL_SIMULADO:' + (@{ To = $To; Subject = $Subject; Body = $Body } | ConvertTo-Json -Compress))
+    Write-Host ('EMAIL_SIMULADO:' + (@{ To = $To; Subject = $Subject; Body = $Body; Cc = @($Cc) } | ConvertTo-Json -Compress))
+}
+if ($script:Scenario -eq 'render-error') {
+    function New-OvertimeEmailHtml {
+        param($Notification, $ReferenceDate, $TestMode, $Lotacao)
+        throw 'segredo-ficticio montagem a@example.com'
+    }
 }
 `;
     return runScript(original.replace(marker, mocks + '\n' + marker), ['-SqlServer', 'SQL-FICTICIO', ...args]);
@@ -124,6 +131,9 @@ try {
         if ($command.CommandText -notmatch 'C.CDDATA >= @InicioHistorico AND C.CDDATA < @FimReferencia' -or $command.CommandText -notmatch 'BETWEEN 0 AND 4') { throw 'Intervalo ou dias uteis ausentes' }
         $command.Dispose()
     }
+    $command = New-OvertimeSqlCommand -Connection $connection -ReferenceDate ([datetime]'2026-12-15') -Lotacao '0123'
+    if ($command.Parameters['@Lotacao'].Value -ne '0123') { throw 'Lotacao personalizada nao chegou ao SQL' }
+    if ($command.Parameters['@Lotacao'].Size -ne 4) { throw 'Tamanho do parametro incorreto' }
 } finally { if ($null -ne $command) { $command.Dispose() }; $connection.Dispose() }
 Write-Host 'UNIDADES_APROVADAS'
 `);
@@ -137,6 +147,9 @@ test('horas extras: soma diaria, limite estrito e historico individual de 12 mes
     const sent = emails(result);
     assert.equal(sent.length, 1);
     assert.equal(sent[0].To, 'a@example.com');
+    assert.deepEqual(sent[0].Cc, []);
+    assert.match(result.stdout, /LOTACAO_SIMULADA:2271/);
+    assert.equal(sent[0].Subject, 'Atenção às horas extras - 15/12/2026');
     assert.match(sent[0].Body, /2:15/);
     assert.match(sent[0].Body, /2:30/);
     assert.match(sent[0].Body, /15\/12\/2025/);
@@ -145,11 +158,71 @@ test('horas extras: soma diaria, limite estrito e historico individual de 12 mes
         assert.ok(!sent[0].Body.includes(date), date);
     }
     assert.match(sent[0].Body, /justifique ao seu gestor/);
-    assert.match(sent[0].Body, /desconsidere este aviso/);
+    assert.match(sent[0].Body, /Conforme apontado pela auditoria/);
+    assert.ok(sent[0].Body.includes('Caso a realização dessas horas já tenha sido alinhada com o gestor, <strong>desconsidere este aviso</strong>.'));
+    assert.doesNotMatch(sent[0].Body, /além de 2:00/i);
     assert.match(sent[0].Body, /&lt;script&gt;/);
     assert.ok(!sent[0].Body.includes('<script>'));
     for (const label of ['Enviado em:', 'Sistema:', 'Rotina:', 'Servidor:']) assert.ok(sent[0].Body.includes(label));
     assert.match(result.stdout, /colaboradores com excesso: 1; enviados: 1; falhas: 0/);
+});
+
+test('horas extras: lotacao opcional aparece no painel com padrao 2271', () => {
+    const { parseScriptParametersFromContent } = require('../src/services/powerShellParameters');
+    const info = parseScriptParametersFromContent(original);
+    const lotacao = info.parameters.find(parameter => parameter.name === 'Lotacao');
+    assert.ok(lotacao);
+    assert.equal(lotacao.mandatory, false);
+    assert.equal(lotacao.defaultValue, "'2271'");
+    assert.match(lotacao.description, /1 a 4 digitos/);
+    const emailCopia = info.parameters.find(parameter => parameter.name === 'EmailCopia');
+    assert.ok(emailCopia);
+    assert.equal(emailCopia.mandatory, false);
+    assert.match(emailCopia.description, /copia \(CC\)/);
+    assert.match(emailCopia.description, /ponto e virgula/);
+});
+
+test('horas extras: CC acompanha cada aviso e fica desativado no modo de teste', { skip: skipReason }, () => {
+    const args = ['-DataReferencia', '2026-12-15', '-EmailCopia', 'gestor@example.com'];
+    const result = runScenario('ok', args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(emails(result).length, 1);
+    assert.deepEqual(emails(result)[0].Cc, ['gestor@example.com']);
+    assert.ok(!result.stdout.replace(/^EMAIL_SIMULADO:.*$/gm, '').includes('gestor@example.com'));
+
+    const redirected = runScenario('invalid-recipient', [...args, '-EmailTeste', 'teste@example.com']);
+    assert.equal(redirected.status, 0, redirected.stderr);
+    assert.equal(emails(redirected).length, 2);
+    for (const sent of emails(redirected)) {
+        assert.equal(sent.To, 'teste@example.com');
+        assert.deepEqual(sent.Cc, []);
+    }
+
+    for (const separator of [';', ',']) {
+        const multipleArgs = ['-DataReferencia', '2026-12-15', '-EmailCopia', 'gestor@example.com' + separator + ' chefia@example.com'];
+        const multiple = runScenario('ok', multipleArgs);
+        assert.equal(multiple.status, 0, multiple.stderr);
+        assert.deepEqual(emails(multiple)[0].Cc, ['gestor@example.com', 'chefia@example.com']);
+        const testMode = runScenario('ok', [...multipleArgs, '-EmailTeste', 'teste@example.com']);
+        assert.equal(testMode.status, 0, testMode.stderr);
+        assert.deepEqual(emails(testMode)[0].Cc, []);
+    }
+
+    const empty = runScenario('ok', ['-DataReferencia', '2026-12-15', '-EmailCopia', '']);
+    assert.equal(empty.status, 0, empty.stderr);
+    assert.deepEqual(emails(empty)[0].Cc, []);
+});
+
+test('horas extras: lotacao personalizada vai para consulta e corpo, sem alterar o assunto do email', { skip: skipReason }, () => {
+    const result = runScenario('ok', ['-DataReferencia', '2026-12-15', '-Lotacao', '0123']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /LOTACAO_SIMULADA:0123/);
+    assert.match(result.stdout, /lotacao: 0123/);
+    const sent = emails(result);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].Subject, 'Atenção às horas extras - 15/12/2026');
+    assert.match(sent[0].Body, /LOTAÇÃO 0123/);
+    assert.ok(!sent[0].Subject.includes('USI'));
 });
 
 test('horas extras: EmailTeste substitui todos os destinatarios e WhatIf nao importa SMTP', { skip: skipReason }, () => {
@@ -191,6 +264,17 @@ test('horas extras: falhas de dados, SQL e parametros interrompem sem envio e se
         assert.ok(!result.stderr.includes('segredo-ficticio'));
     }
     for (const args of [
+        ['-EmailCopia', 'invalido'],
+        ['-EmailCopia', 'a@example.com;invalido'],
+        ['-EmailCopia', 'a@example.com;'],
+        ['-EmailCopia', 'a@example.com,,b@example.com'],
+        ['-EmailCopia', 'a@example.com\nBcc:outro@example.com'],
+        ['-EmailCopia', '   '],
+        ['-Lotacao', ''],
+        ['-Lotacao', '12345'],
+        ['-Lotacao', 'USI'],
+        ['-Lotacao', '12;3'],
+        ['-Lotacao', '2271\n'],
         ['-DataReferencia', '2026-02-30'],
         ['-DataReferencia', '2026-12-15', '-EmailTeste', 'a@example.com;b@example.com'],
         ['-DataReferencia', '2026-12-15', '-EmailTeste', '']
@@ -208,17 +292,31 @@ test('horas extras: falha SMTP permite demais avisos e retorna erro ao final', {
     assert.equal(emails(result).length, 1);
     assert.equal(emails(result)[0].To, 'z@example.com');
     assert.match(result.stdout, /enviados: 1; falhas: 1/);
+    assert.match(result.stdout, /Falha no envio do aviso 1: tipo: \w+; categoria: \w+; linha: \d+/);
     assert.ok(!result.stderr.includes('segredo-ficticio'));
+    assert.ok(!result.stdout.includes('segredo-ficticio'));
+});
+
+test('horas extras: erro de montagem informa etapa e diagnostico sem expor dados', { skip: skipReason }, () => {
+    const result = runScenario('render-error');
+    assert.equal(result.status, 1);
+    assert.equal(emails(result).length, 0);
+    assert.match(result.stderr, /Falha na etapa: montagem do email individual; tipo: \w+; categoria: \w+; linha: \d+/);
+    assert.match(result.stdout, /Resumo parcial: avisos iniciados: 1; enviados: 0; falhas de envio: 0/);
+    for (const output of [result.stdout, result.stderr]) {
+        assert.ok(!output.includes('segredo-ficticio'));
+        assert.ok(!output.includes('a@example.com'));
+    }
 });
 
 
-test('horas extras: 14/12/2026 com 02:16 gera aviso e discrimina o excedente', { skip: skipReason }, () => {
+test('horas extras: 14/12/2026 com 02:16 gera aviso sem exibir o excedente', { skip: skipReason }, () => {
     const result = runScenario('reference-dec14', ['-DataReferencia', '2026-12-14']);
     assert.equal(result.status, 0, result.stderr);
     const sent = emails(result);
     assert.equal(sent.length, 1);
     assert.match(sent[0].Body, /2:16/);
-    assert.match(sent[0].Body, /0:16/);
+    assert.doesNotMatch(sent[0].Body, /0:16/);
     assert.match(sent[0].Body, /14\/12\/2026/);
     assert.match(result.stdout, /na referencia: 1; colaboradores com HE no dia: 1/);
     assert.match(result.stdout, /acima de 2:00: 1; maior total: 2:16/);
