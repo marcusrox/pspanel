@@ -32,6 +32,38 @@ Opcionalmente, passe `-HealthCheckUrl` com a URL corporativa.
 Confira o resultado conforme as seções 7 e 8. O fluxo manual abaixo fica como
 referência para diagnóstico, recuperação e contingência.
 
+### Alterações somente em scripts PowerShell
+
+Após instalar uma **release completa** que inclua o modo rápido, use o SHA
+completo do commit publicado no topo de `origin/main`:
+
+```powershell
+$commit = '<SHA_COMPLETO_PUBLICADO>'
+.\deploy\windows\Publish-PSPanelRelease.ps1 -ComputerName $server -ScriptsOnly -Commit $commit -WhatIf
+.\deploy\windows\Publish-PSPanelRelease.ps1 -ComputerName $server -ScriptsOnly -Commit $commit
+```
+
+O modo aceita somente adições e edições de arquivos `.ps1` na raiz de
+`scripts-ps` no diff entre o commit ativo e o publicado. Remoções, renomes,
+alterações em módulos ou no aplicativo exigem deploy completo. A simulação
+confere a sintaxe sem executar os scripts; pode baixar objetos Git, mas não
+troca o commit ativo nem pausa execuções.
+
+Após a confirmação, o serviço web permanece no ar. Novas execuções manuais
+recebem HTTP 503 temporariamente, e o worker é pausado. Se os trabalhos
+existentes não terminarem em 60 segundos, o deploy é cancelado. Não há
+`npm ci`, alteração de versão ou restauração do SQLite. Confirme `Status`
+(`Sucesso` ou `SemAlteracoes`) e `ActiveCommit` no resultado. Os novos scripts
+já serão usados pelos próximos disparos, inclusive os agendados.
+
+Se a troca falhar, o comando tenta manter ou restaurar o commit anterior.
+Se não conseguir confirmar a recuperação, mantém os disparos bloqueados
+para intervenção na VM. Depois de confirmar o commit ativo e que não há
+execuções em andamento, remova o marcador `log\script-deploy\paused` e
+restaure o estado anterior do worker. Uma interrupção abrupta também pode
+deixar esse marcador ou diretórios `manual-*`; só remova uma marca de
+execução após confirmar que ela não está mais ativa.
+
 ## 1. Pré-requisitos operacionais
 
 - PowerShell 7, Node.js `v24.18.0`, npm e Git disponíveis na estação DEV.

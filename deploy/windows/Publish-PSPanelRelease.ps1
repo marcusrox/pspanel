@@ -15,6 +15,12 @@
 .PARAMETER Version
     Tag ja publicada no origin para retomar ou simular apenas o deploy.
 
+.PARAMETER ScriptsOnly
+    Atualiza somente scripts .ps1 da raiz de scripts-ps, sem publicar release.
+
+.PARAMETER Commit
+    SHA completo do HEAD publicado em origin/main para usar com -ScriptsOnly.
+
 .PARAMETER HealthCheckUrl
     URL corporativa opcional para verificacao a partir da estacao DEV.
 
@@ -38,6 +44,11 @@ param(
     [ValidatePattern('^v\d{4}\.\d{2}\.\d{2}-\d{3}$')]
     [string] $Version,
 
+    [switch] $ScriptsOnly,
+
+    [ValidatePattern('^[0-9a-f]{40}$')]
+    [string] $Commit,
+
     [ValidateScript({
         $_.IsAbsoluteUri -and $_.Scheme -in @('http', 'https') -and
             -not ($_.UserInfo -or $_.Query -or $_.Fragment)
@@ -48,6 +59,34 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+
+if ($ScriptsOnly) {
+    if (-not $Commit -or $Version -or $HealthCheckUrl) {
+        throw 'Use -ScriptsOnly com -Commit, sem -Version nem -HealthCheckUrl.'
+    }
+
+    $scriptUpdater = Join-Path $PSScriptRoot 'Update-PSPanelScripts.ps1'
+    $session = New-PSSession -ComputerName $ComputerName -Authentication Kerberos
+    try {
+        $preview = Invoke-Command -Session $session -FilePath $scriptUpdater -ArgumentList @($Commit, $true)
+        if ($preview.Status -ne 'SimulacaoAprovada' -or $preview.TargetCommit -ne $Commit) {
+            throw 'A simulacao de deploy de scripts nao foi aprovada.'
+        }
+        Write-Host "Commit ativo: $($preview.PreviousCommit); destino: $Commit"
+        $preview.Scripts | ForEach-Object { Write-Host "  $_" }
+        if ($PSCmdlet.ShouldProcess("$ComputerName / $Commit", 'implantar apenas os scripts PowerShell')) {
+            Invoke-Command -Session $session -FilePath $scriptUpdater -ArgumentList @($Commit, $false, $preview.PreviousCommit)
+        } elseif ($WhatIfPreference) {
+            $preview
+        }
+    } finally {
+        Remove-PSSession -Session $session -Confirm:$false -WhatIf:$false
+    }
+    return
+}
+if ($Commit) {
+    throw '-Commit exige -ScriptsOnly.'
+}
 
 $deploy = Join-Path $PSScriptRoot 'Invoke-PSPanelRemoteDeploy.ps1'
 $deployParams = @{ ComputerName = $ComputerName }

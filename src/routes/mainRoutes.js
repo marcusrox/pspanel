@@ -6,6 +6,7 @@ const fs = require('fs').promises;
 const fsSync = require('fs');
 const History = require('../models/History');
 const scriptTrash = require('../services/scriptTrash');
+const { acquireScriptExecution } = require('../services/scriptDeploymentGate');
 const { isAuthenticated } = require('../middleware/authMiddleware');
 const { getClientIp } = require('../services/requestAuditContext');
 const {
@@ -285,7 +286,28 @@ router.post('/scripts/:scriptName/rename', async (req, res) => {
     }
 });
 
-router.post("/run-script", async (req, res) => {
+router.post("/run-script", async (req, res, next) => {
+    let release;
+    try {
+        release = acquireScriptExecution();
+        if (!release) {
+            return res.status(503).send('Atualização de scripts em andamento. Tente novamente em instantes.');
+        }
+        await runScript(req, res);
+    } catch (error) {
+        next(error);
+    } finally {
+        if (release) {
+            try {
+                release();
+            } catch (error) {
+                console.error('Falha ao liberar a execução de script:', error);
+            }
+        }
+    }
+});
+
+async function runScript(req, res) {
     console.log('\n=== Iniciando execução de script ===');
     const { script, params, paramValues } = req.body;
     console.log('Script solicitado:', script);
@@ -374,37 +396,36 @@ router.post("/run-script", async (req, res) => {
         error += `\nErro ao executar o PowerShell: ${err.message}`;
     });
 
-    ps.on("close", async (code) => {
-        console.log(`\n=== Script finalizado ===`);
-        console.log('Código de saída:', code);
-        console.log('Saída acumulada:', output);
-        if (error) console.error('Erros acumulados:', error);
-        const executionSucceeded = isPowerShellExecutionSuccessful(code, error);
+    const code = await new Promise(resolve => ps.once('close', resolve));
+    console.log(`\n=== Script finalizado ===`);
+    console.log('Código de saída:', code);
+    console.log('Saída acumulada:', output);
+    if (error) console.error('Erros acumulados:', error);
+    const executionSucceeded = isPowerShellExecutionSuccessful(code, error);
 
-        // Atualizar registro no histórico
-        if (historyId) {
-            try {
-                await History.updateEntry(
-                    historyId,
-                    output || error,
-                    executionSucceeded ? 'success' : 'error',
-                    error || null
-                );
-            } catch (updateError) {
-                console.error('Erro ao atualizar histórico:', updateError);
-            }
+    // Atualizar registro no histórico
+    if (historyId) {
+        try {
+            await History.updateEntry(
+                historyId,
+                output || error,
+                executionSucceeded ? 'success' : 'error',
+                error || null
+            );
+        } catch (updateError) {
+            console.error('Erro ao atualizar histórico:', updateError);
         }
+    }
 
-        const result = `Script ${script} executado com código ${code}`;
-        res.set('Content-Type', 'text/html; charset=utf-8');
-        if (executionSucceeded) {
-            res.send(`<pre>${escapeHtml(output)}</pre><br />${escapeHtml(result)}`);
-        } else {
-            const failureOutput = [output, error ? `Erro: ${error}` : ''].filter(Boolean).join('\n')
-                || 'O processo terminou com falha sem fornecer detalhes na saída padrão ou de erro.';
-            res.send(`<pre>${escapeHtml(failureOutput)}</pre><br />${escapeHtml(result)}`);
-        }
-    });
-});
+    const result = `Script ${script} executado com código ${code}`;
+    res.set('Content-Type', 'text/html; charset=utf-8');
+    if (executionSucceeded) {
+        res.send(`<pre>${escapeHtml(output)}</pre><br />${escapeHtml(result)}`);
+    } else {
+        const failureOutput = [output, error ? `Erro: ${error}` : ''].filter(Boolean).join('\n')
+            || 'O processo terminou com falha sem fornecer detalhes na saída padrão ou de erro.';
+        res.send(`<pre>${escapeHtml(failureOutput)}</pre><br />${escapeHtml(result)}`);
+    }
+}
 
 module.exports = router; 

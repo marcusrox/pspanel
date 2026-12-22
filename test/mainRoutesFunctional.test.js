@@ -2,6 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('events');
 const nativeFs = require('fs');
+const os = require('os');
+const path = require('path');
 const childProcess = require('child_process');
 const {
     createRequest,
@@ -22,6 +24,10 @@ function loadMainRouter(t, overrides = {}) {
         projectPath('src', 'models', 'History.js'),
         history
     );
+    const restoreDeploymentGate = installModuleMock(
+        projectPath('src', 'services', 'scriptDeploymentGate.js'),
+        { acquireScriptExecution: overrides.acquireScriptExecution || (() => () => {}) }
+    );
     const restorePromises = patchObject(nativeFs.promises, {
         readdir: overrides.readdir || (async () => []),
         readFile: overrides.readFile || (async () => '')
@@ -41,6 +47,7 @@ function loadMainRouter(t, overrides = {}) {
         restoreFs();
         restorePromises();
         restoreHistory();
+        restoreDeploymentGate();
     });
 
     return freshRequire(projectPath('src', 'routes', 'mainRoutes.js'));
@@ -95,17 +102,46 @@ test('painel responde com catalogo vazio quando o filesystem simulado falha', as
     assert.deepEqual(response.body.scripts, []);
 });
 
+test('deploy de scripts bloqueia novas execucoes manuais antes do historico', async (t) => {
+    const router = loadMainRouter(t, {
+        acquireScriptExecution: () => null,
+        history: { addEntry: () => assert.fail('registrou uma execucao bloqueada') }
+    });
+    const response = createResponse();
+    await getRouteHandler(router, 'post', '/run-script')(
+        createRequest({ body: { script: 'Exemplo.ps1' } }),
+        response
+    );
+    assert.equal(response.statusCode, 503);
+});
+
+test('bloqueio de deploy preserva o registro de uma execucao em andamento', (t) => {
+    const root = nativeFs.mkdtempSync(path.join(os.tmpdir(), 'pspanel-gate-'));
+    t.after(() => nativeFs.rmSync(root, { recursive: true, force: true }));
+    const { acquireScriptExecution } = require('../src/services/scriptDeploymentGate');
+    const directory = path.join(root, 'log', 'script-deploy');
+    const release = acquireScriptExecution(root);
+    nativeFs.writeFileSync(path.join(directory, 'paused'), '');
+    assert.equal(acquireScriptExecution(root), null);
+    assert.equal(nativeFs.readdirSync(directory).filter(name => name.startsWith('manual-')).length, 1);
+    release();
+    assert.deepEqual(nativeFs.readdirSync(directory), ['paused']);
+});
+
 test('execucao manual simulada registra running e conclui com saida escapada', async (t) => {
     const historyCalls = [];
     const spawned = [];
+    let leaseReleased = false;
     const restoreConsole = patchObject(console, { log: () => {}, error: () => {} });
     t.after(restoreConsole);
     const router = loadMainRouter(t, {
+        acquireScriptExecution: () => () => { leaseReleased = true; },
         history: {
             addEntry: async (...args) => { historyCalls.push(['add', ...args]); return 17; },
             updateEntry: async (...args) => { historyCalls.push(['update', ...args]); return 1; }
         },
         spawn: (command, args) => {
+            assert.equal(leaseReleased, false);
             spawned.push({ command, args });
             return createFakeProcess({ stdout: '<script>alert("x")</script>' });
         }
@@ -119,6 +155,7 @@ test('execucao manual simulada registra running e conclui com saida escapada', a
     await response.done;
 
     assert.equal(spawned.length, 1);
+    assert.equal(leaseReleased, true);
     assert.equal(spawned[0].command, 'pwsh.exe');
     assert.ok(spawned[0].args.includes('Olá mundo'));
     assert.equal(historyCalls[0][0], 'add');
