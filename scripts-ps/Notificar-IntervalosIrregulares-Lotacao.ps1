@@ -10,7 +10,8 @@
     A rotina não altera o ponto nem grava controle de envios: reexecutá-la
     pode reenviar avisos já entregues, inclusive após uma falha parcial.
 .PARAMETER DataReferencia
-    Data obrigatória no formato yyyy-MM-dd. É o fim exclusivo da consulta.
+    Data no formato yyyy-MM-dd. Padrão: data de hoje no servidor de execução.
+    É o fim exclusivo da consulta.
 .PARAMETER SqlServer
     Instância SQL Server. Padrão: serv01d.
 .PARAMETER Lotacao
@@ -26,7 +27,7 @@
 .PARAMETER Confirm
     Solicita confirmação antes de cada envio.
 .EXAMPLE
-    .\Notificar-IntervalosIrregulares-Lotacao.ps1 -DataReferencia '2026-12-15' -SqlServer 'SQL-EXEMPLO' -WhatIf
+    .\Notificar-IntervalosIrregulares-Lotacao.ps1 -SqlServer 'SQL-EXEMPLO' -WhatIf
 .EXAMPLE
     .\Notificar-IntervalosIrregulares-Lotacao.ps1 -DataReferencia '2026-12-15' -SqlServer 'SQL-EXEMPLO' -Lotacao '1234' -EmailCopia 'gestor@example.com'
 .EXAMPLE
@@ -44,8 +45,7 @@
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
-    [Parameter(Mandatory = $true)]
-    [string]$DataReferencia,
+    [string]$DataReferencia = (Get-Date).ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture),
 
     [string]$SqlServer = 'serv01d',
     [string]$Lotacao = '2271',

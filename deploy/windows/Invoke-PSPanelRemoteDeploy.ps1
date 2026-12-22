@@ -152,7 +152,24 @@ function Invoke-LocalGitCommand {
     return @($output | ForEach-Object { [string]$_ })
 }
 
-function Assert-PublishedReleaseTag {
+function Resolve-ReleaseTag {
+    param([string[]] $Lines)
+
+    $ref = [regex]::Escape("refs/tags/$Version")
+    $tag = @($Lines | Select-String -Pattern "^([0-9a-fA-F]{40})`t${ref}$" -CaseSensitive)
+    $peeled = @($Lines | Select-String -Pattern "^([0-9a-fA-F]{40})`t${ref}\^\{\}$" -CaseSensitive)
+    if ($tag.Count -ne 1 -or $peeled.Count -gt 1) {
+        throw "A tag '$Version' nao foi encontrada de forma univoca no remote origin."
+    }
+
+    $target = if ($peeled.Count -eq 1) { $peeled[0] } else { $tag[0] }
+    return [pscustomobject]@{
+        ObjectId = $tag[0].Matches[0].Groups[1].Value
+        Commit = $target.Matches[0].Groups[1].Value
+    }
+}
+
+function Get-PublishedReleaseTag {
     $script:LocalProjectRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
     if (-not (Test-Path -LiteralPath (Join-Path $script:LocalProjectRoot '.git'))) {
         throw "A raiz local nao e um repositorio Git: $script:LocalProjectRoot"
@@ -161,22 +178,29 @@ function Assert-PublishedReleaseTag {
     $gitCommand = Get-Command git.exe -CommandType Application -ErrorAction Stop |
         Select-Object -First 1
     $script:GitPath = $gitCommand.Source
-    $remoteLines = @(Invoke-LocalGitCommand -ArgumentList @(
-        'ls-remote',
-        '--tags',
-        '--refs',
-        'origin',
-        "refs/tags/$Version"
+    $lines = @(Invoke-LocalGitCommand -ArgumentList @(
+        'ls-remote', '--tags', 'origin', "refs/tags/$Version", "refs/tags/$Version^{}"
     ))
-    $matchingLines = @($remoteLines | Where-Object {
-        $_ -match "^[0-9a-fA-F]{40}\s+refs/tags/$([regex]::Escape($Version))$"
+    return Resolve-ReleaseTag -Lines $lines
+}
+
+function Get-RemoteReleaseTag {
+    param([System.Management.Automation.Runspaces.PSSession] $Session)
+
+    $lines = @(Invoke-Command -Session $Session -ArgumentList @($ProjectRoot, $Version) -ErrorAction Stop -ScriptBlock {
+        param($remoteProjectRoot, $requestedVersion)
+
+        $git = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
+        $ErrorActionPreference = 'Continue'
+        $PSNativeCommandUseErrorActionPreference = $false
+        $tagRef = "refs/tags/$requestedVersion"
+        $output = @(& $git -C $remoteProjectRoot ls-remote --tags origin $tagRef "${tagRef}^{}" 2>&1)
+        if ($LASTEXITCODE -ne 0) {
+            throw "Nao foi possivel consultar a tag '$requestedVersion' no origin a partir da VM. Codigo Git: $LASTEXITCODE."
+        }
+        $output | ForEach-Object { [string]$_ }
     })
-
-    if ($matchingLines.Count -ne 1) {
-        throw "A tag '$Version' nao foi encontrada de forma univoca no remote origin."
-    }
-
-    return ($matchingLines[0] -split '\s+')[0]
+    return Resolve-ReleaseTag -Lines $lines
 }
 
 function Test-KerberosConnectivity {
@@ -453,7 +477,11 @@ $externalHealthCheck = [pscustomobject]@{ Status = 'NaoExecutado'; HttpStatusCod
 
 try {
     Write-Host "Validando a tag '$Version' no remote origin..."
-    $tagObjectId = Assert-PublishedReleaseTag
+    $publishedTag = Get-PublishedReleaseTag
+    $tagObjectId = $publishedTag.ObjectId
+    if ($ExpectedCommit -and $publishedTag.Commit -ne $ExpectedCommit) {
+        throw "A tag publicada aponta para $($publishedTag.Commit), mas o commit esperado e $ExpectedCommit."
+    }
 
     Write-Host "Validando WSMan com Kerberos em '$ComputerName'..."
     Test-KerberosConnectivity
@@ -468,8 +496,16 @@ try {
         throw "A simulacao remota nao foi aprovada. Status: $($previewResult.Status)"
     }
 
-    if ($ExpectedCommit -and $previewResult.TargetCommit -ne $ExpectedCommit) {
-        throw "A simulacao apontou para $($previewResult.TargetCommit), mas o commit publicado esperado e $ExpectedCommit."
+    if (-not $previewResult.TargetCommit) {
+        # Atualizadores antigos confirmam a existencia da tag, mas nao retornam o commit na simulacao.
+        $remoteTag = Get-RemoteReleaseTag -Session $session
+        if ($remoteTag.ObjectId -ne $tagObjectId -or $remoteTag.Commit -ne $publishedTag.Commit) {
+            throw "A tag consultada pela VM nao corresponde a tag publicada esperada: $Version."
+        }
+        $previewResult.TargetCommit = $remoteTag.Commit
+    }
+    if ($previewResult.TargetCommit -ne $publishedTag.Commit) {
+        throw "A simulacao apontou para $($previewResult.TargetCommit), mas o commit publicado esperado e $($publishedTag.Commit)."
     }
 
     $target = "$ComputerName / $Version / $($previewResult.TargetCommit)"
@@ -490,9 +526,16 @@ try {
     }
 
     Write-Host "Executando o deploy de '$Version' em '$ComputerName'..."
+    $remoteTag = Get-RemoteReleaseTag -Session $session
+    if ($remoteTag.ObjectId -ne $tagObjectId -or $remoteTag.Commit -ne $previewResult.TargetCommit) {
+        throw "A tag '$Version' na VM mudou desde a verificacao. O deploy nao foi iniciado."
+    }
     $deploymentResult = Invoke-RemoteUpdater -Session $session -Preview $false
     if (-not $deploymentResult.Success) {
         throw "O atualizador remoto retornou falha. Status: $($deploymentResult.Status)"
+    }
+    if ($deploymentResult.ActiveCommit -ne $previewResult.TargetCommit) {
+        throw "O commit ativo ($($deploymentResult.ActiveCommit)) difere do commit aprovado ($($previewResult.TargetCommit))."
     }
 
     try {
@@ -533,7 +576,7 @@ catch {
     Write-Output $failureResult
 
     $exception = [System.InvalidOperationException]::new(
-        "Falha no deploy remoto de '$Version' em '$ComputerName'.",
+        "Falha no deploy remoto de '$Version' em '$ComputerName': $($wrapperError.Exception.Message)",
         $wrapperError.Exception
     )
     $errorRecord = [System.Management.Automation.ErrorRecord]::new(
@@ -546,6 +589,6 @@ catch {
 }
 finally {
     if ($session) {
-        Remove-PSSession -Session $session -ErrorAction SilentlyContinue
+        Remove-PSSession -Session $session -Confirm:$false -WhatIf:$false -ErrorAction SilentlyContinue
     }
 }
