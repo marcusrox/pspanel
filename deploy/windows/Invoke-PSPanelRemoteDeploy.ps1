@@ -27,6 +27,9 @@ Nome opcional de um endpoint PowerShell Remoting previamente configurado.
 .PARAMETER Credential
 Credencial opcional usada apenas em memoria para WSMan e para a PSSession.
 
+.PARAMETER ExpectedCommit
+    Commit esperado para a tag. Se informado, a simulacao deve apontar para ele.
+
 .PARAMETER HealthCheckUrl
 URL HTTP ou HTTPS opcional, sem credenciais ou query, para um health check
 adicional executado a partir da estacao DEV depois do deploy.
@@ -79,6 +82,9 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^v\d{4}\.\d{2}\.\d{2}-\d{3}$')]
     [string] $Version,
+
+    [ValidatePattern('^[0-9a-fA-F]{40}$')]
+    [string] $ExpectedCommit,
 
     [Parameter()]
     [ValidateScript({
@@ -462,7 +468,11 @@ try {
         throw "A simulacao remota nao foi aprovada. Status: $($previewResult.Status)"
     }
 
-    $target = "$ComputerName / $Version"
+    if ($ExpectedCommit -and $previewResult.TargetCommit -ne $ExpectedCommit) {
+        throw "A simulacao apontou para $($previewResult.TargetCommit), mas o commit publicado esperado e $ExpectedCommit."
+    }
+
+    $target = "$ComputerName / $Version / $($previewResult.TargetCommit)"
     if (-not $PSCmdlet.ShouldProcess($target, 'executar o deploy remoto do PS Panel')) {
         $status = if ($WhatIfPreference) { 'SimulacaoAprovada' } else { 'Cancelado' }
         $simulationResult = New-RemoteDeploymentResult `

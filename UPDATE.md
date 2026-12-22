@@ -5,6 +5,33 @@ produção já estiverem preparadas. Para instalar ou corrigir WinRM, Kerberos,
 firewall, permissões ou acesso Git, consulte a
 [preparação do ambiente](INSTALL.md#15-preparação-para-release-e-implantação-remota).
 
+## Deploy em um comando (fluxo recomendado)
+
+Na estação DEV, em PowerShell 7, encerre processos locais que usam `node_modules`.
+Partindo da `main` limpa e sincronizada e dentro da janela aprovada, execute na
+raiz do repositório:
+
+```powershell
+$server = '<FQDN_DO_SERVIDOR>'
+$result = .\deploy\windows\Publish-PSPanelRelease.ps1 -ComputerName $server
+```
+
+O comando verifica WinRM/Kerberos, calcula a próxima versão e pede confirmação
+para validar, commitar e publicar a versão e a tag. Depois, simula a implantação
+e pede **outra confirmação**, mostrando o servidor, a tag e o commit alvo.
+Opcionalmente, passe `-HealthCheckUrl` com a URL corporativa.
+
+- `-WhatIf` sem `-Version` verifica o plano local e a conexão, sem rodar
+  `npm ci`, publicar ou simular o atualizador remoto.
+- Se a tag já foi publicada, use `-Version '<TAG_PUBLICADA>'` para retomar sem
+  criar outra release. Combine com `-WhatIf` para simular só o deploy.
+- Se a publicação parar antes da tag, confira `git status` e se o commit de
+  versão chegou a `origin/main`. Retome pela etapa correspondente do fluxo
+  manual abaixo; não incremente a versão novamente por padrão.
+
+Confira o resultado conforme as seções 7 e 8. O fluxo manual abaixo fica como
+referência para diagnóstico, recuperação e contingência.
+
 ## 1. Pré-requisitos operacionais
 
 - PowerShell 7, Node.js `v24.18.0`, npm e Git disponíveis na estação DEV.
